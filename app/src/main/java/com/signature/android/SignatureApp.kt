@@ -1,11 +1,14 @@
 package com.signature.android
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,15 +22,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,14 +40,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
@@ -53,25 +65,200 @@ import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SignatureApp(context: Context) {
-    val repo = remember { KeyStoreRepository(context) }; var keys by remember { mutableStateOf(repo.list()) }; var tab by remember { mutableIntStateOf(0) }; var showCreate by remember { mutableStateOf(false) }; var message by remember { mutableStateOf<String?>(null) }
-    Scaffold(topBar = { TopAppBar(title = { Text("signature in Android") }, actions = { IconButton({ message = "signature in Android 0.0.1ab · GPL-3.0\n本软件按原样提供，不附带任何明示或默示担保。\n许可证文本见项目 LICENSE。" }) { Icon(Icons.Default.Security, null) } }) }, floatingActionButton = { if (tab == 0) FloatingActionButton({ showCreate = true }) { Icon(Icons.Default.Add, "创建密钥") } }) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
-            Spacer(Modifier.height(12.dp)); SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) { val labels = listOf("密钥" to Icons.Default.Key, "签名 APK" to Icons.Default.Lock); labels.forEachIndexed { index, pair -> SegmentedButton(selected = tab == index, onClick = { tab = index }, shape = SegmentedButtonDefaults.itemShape(index, labels.size), icon = { Icon(pair.second, null) }, label = { Text(pair.first) }) } }; Spacer(Modifier.height(16.dp))
-            if (tab == 0) KeyList(keys, { showCreate = true }, message?.let { { message = null } }) else SignPanel(context, keys, { message = it })
+fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () -> Unit) {
+    val keyRepo = remember { KeyStoreRepository(context) }
+    val preferenceRepo = remember { PreferencesRepository(context) }
+    val scope = rememberCoroutineScope()
+    var keys by remember { mutableStateOf(keyRepo.list()) }
+    var tab by remember { mutableIntStateOf(0) }
+    var showCreate by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            preferenceRepo.setBackground(uri.toString()); onPrefsChanged()
         }
     }
-    if (showCreate) CreateKeyDialog({ showCreate = false }, { r -> kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch { try { val created = withContext(Dispatchers.IO) { SigningEngine.createKey(r, repo) }; keys = keys + created; showCreate = false; message = "密钥已安全保存" } catch (e: Exception) { message = e.message ?: "创建失败" } } })
-    message?.let { AlertDialog(onDismissRequest = { message = null }, confirmButton = { Button({ message = null }) { Text("知道了") } }, title = { Text("提示") }, text = { Text(it) }) }
+
+    Box(Modifier.fillMaxSize()) {
+        prefs.background?.let { raw ->
+            val bitmap = remember(raw) { runCatching { context.contentResolver.openInputStream(Uri.parse(raw))?.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() }.getOrNull() }
+            bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = .22f) }
+        }
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = { TopAppBar(title = { Text("signature in Android") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent), actions = { IconButton({ message = "signature in Android 0.0.1ab · GPL-3.0\n本软件按原样提供，不附带任何明示或默示担保。" }) { Icon(Icons.Default.Shield, "关于") } }) },
+            floatingActionButton = { if (tab == 0) FloatingActionButton({ showCreate = true }) { Icon(Icons.Default.Add, "创建密钥") } }
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
+                Spacer(Modifier.height(12.dp))
+                val labels = listOf("密钥" to Icons.Default.Key, "签名 APK" to Icons.Default.Lock, "设置" to Icons.Default.Settings)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) { labels.forEachIndexed { index, item -> SegmentedButton(tab == index, { tab = index }, SegmentedButtonDefaults.itemShape(index, labels.size), icon = { Icon(item.second, null) }, label = { Text(item.first) }) } }
+                Spacer(Modifier.height(16.dp))
+                when (tab) {
+                    0 -> KeyList(keys, prefs.cardOpacity)
+                    1 -> SignPanel(context, keys, prefs, preferenceRepo) { message = it }
+                    else -> SettingsPanel(context, prefs, preferenceRepo, onPrefsChanged, { backgroundPicker.launch(arrayOf("image/*")) })
+                }
+            }
+        }
+    }
+    if (showCreate) CreateKeyDialog(onCancel = { showCreate = false }) { request ->
+        scope.launch {
+            try {
+                val created = withContext(Dispatchers.IO) { SigningEngine.createKey(request, keyRepo) }
+                keys = keyRepo.list(); showCreate = false; message = "密钥已安全保存：${created.alias}"
+            } catch (e: Exception) { message = e.message ?: "创建失败" }
+        }
+    }
+    message?.let { AlertDialog(onDismissRequest = { message = null }, title = { Text("提示") }, text = { Text(it) }, confirmButton = { Button({ message = null }) { Text("知道了") } }) }
 }
 
-@Composable private fun KeyList(keys: List<SavedKey>, onAdd: () -> Unit, clear: (() -> Unit)?) { Text("签名密钥", style = MaterialTheme.typography.headlineSmall); Text("私钥保存在应用私有目录并由 Android Keystore 加密。", style = MaterialTheme.typography.bodyMedium); Spacer(Modifier.height(12.dp)); if (keys.isEmpty()) Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) { Column(Modifier.padding(20.dp)) { Text("还没有密钥", style = MaterialTheme.typography.titleMedium); Text("创建一个 RSA 2048 密钥后即可签名 APK。") } } else keys.forEach { k -> Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) { Column(Modifier.padding(16.dp)) { Text(k.displayName, style = MaterialTheme.typography.titleMedium); Text("别名：${k.alias}"); Text("PKCS#12 · RSA 2048", color = MaterialTheme.colorScheme.onSurfaceVariant) } } } }
+@Composable
+private fun KeyList(keys: List<SavedKey>, opacity: Float) {
+    Text("签名密钥", style = MaterialTheme.typography.headlineSmall)
+    Text("PKCS#12 私钥保存在应用私有目录，并由 Android Keystore 加密。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(12.dp))
+    if (keys.isEmpty()) Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = opacity))) {
+        Column(Modifier.padding(20.dp)) { Text("还没有密钥", style = MaterialTheme.typography.titleMedium); Text("点击右下角 + 创建 RSA 2048 密钥。") }
+    } else keys.forEach { key ->
+        Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = opacity))) {
+            Column(Modifier.padding(16.dp)) { Text(key.displayName, style = MaterialTheme.typography.titleMedium); Text("别名：${key.alias}"); Text("PKCS#12 · RSA 2048", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+    }
+}
 
-@Composable private fun CreateKeyDialog(onCancel: () -> Unit, onCreate: (KeyRequest) -> Unit) { var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var days by remember { mutableStateOf("3650") }; AlertDialog(onDismissRequest = onCancel, title = { Text("创建签名密钥") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedTextField(alias, { alias = it }, label = { Text("别名") }, singleLine = true); OutlinedTextField(name, { name = it }, label = { Text("证书名称") }, singleLine = true); OutlinedTextField(password, { password = it }, label = { Text("密钥密码（至少 6 位）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true); OutlinedTextField(days, { days = it.filter(Char::isDigit) }, label = { Text("有效期（天）") }, singleLine = true) } }, confirmButton = { Button({ onCreate(KeyRequest(alias.trim(), name.trim(), password.toCharArray(), days.toIntOrNull() ?: 3650)) }) { Text("创建") } }, dismissButton = { OutlinedButton(onCancel) { Text("取消") } }) }
+@Composable
+private fun CreateKeyDialog(onCancel: () -> Unit, onCreate: (KeyRequest) -> Unit) {
+    var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var days by remember { mutableStateOf("3650") }
+    AlertDialog(onDismissRequest = onCancel, title = { Text("创建签名密钥") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(alias, { alias = it }, label = { Text("别名") }, singleLine = true)
+            OutlinedTextField(name, { name = it }, label = { Text("证书名称") }, singleLine = true)
+            OutlinedTextField(password, { password = it }, label = { Text("密钥密码（至少 6 位）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+            OutlinedTextField(days, { days = it.filter(Char::isDigit) }, label = { Text("有效期（天）") }, singleLine = true)
+        } }, confirmButton = { Button({ onCreate(KeyRequest(alias.trim(), name.trim(), password.toCharArray(), days.toIntOrNull() ?: 3650)) }) { Text("创建") } }, dismissButton = { OutlinedButton(onCancel) { Text("取消") } })
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun SignPanel(context: Context, keys: List<SavedKey>, report: (String) -> Unit) { val scope = rememberCoroutineScope(); var apk by remember { mutableStateOf<Uri?>(null) }; var selected by remember { mutableStateOf<SavedKey?>(keys.firstOrNull()) }; var password by remember { mutableStateOf("") }; var outUri by remember { mutableStateOf<Uri?>(null) }; var idsigData by remember { mutableStateOf<ByteArray?>(null) }; var v1 by remember { mutableStateOf(true) }; var v2 by remember { mutableStateOf(true) }; var v3 by remember { mutableStateOf(true) }; var v4 by remember { mutableStateOf(false) }; var expanded by remember { mutableStateOf(false) }; val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { apk = it }; val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { uri -> outUri = uri }; val saveIdsig = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null && idsigData != null) scope.launch { try { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(idsigData!!) } ?: error("无法写入 idsig") }; report("APK 与配套 idsig 均已保存") } catch (e: Exception) { report("idsig 保存失败：${e.message}") } } }
-    Text("签名 APK", style = MaterialTheme.typography.headlineSmall); Text("使用你的证书为 APK 创建签名", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.height(16.dp)); OutlinedButton({ pickApk.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth()) { Text(apk?.let { displayName(context, it) } ?: "选择 .apk 文件") }; Spacer(Modifier.height(12.dp)); if (keys.isEmpty()) Text("请先在「密钥」页创建签名密钥。", color = MaterialTheme.colorScheme.error) else { androidx.compose.material3.ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) { OutlinedTextField(value = selected?.let { "${it.displayName} · ${it.alias}" } ?: "选择密钥", onValueChange = {}, readOnly = true, label = { Text("签名密钥") }, modifier = Modifier.menuAnchor().fillMaxWidth()); DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) { keys.forEach { key -> DropdownMenuItem(text = { Text("${key.displayName} · ${key.alias}") }, onClick = { selected = key; expanded = false }) } } } }; Spacer(Modifier.height(16.dp)); Text("签名方案", style = MaterialTheme.typography.titleMedium); listOf("v1（JAR）" to v1, "v2（APK）" to v2, "v3（APK）" to v3, "v4（增量 idsig）" to v4).forEach { (label, checked) -> Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked, { when (label[1]) { '1' -> v1 = it; '2' -> v2 = it; '3' -> v3 = it; else -> v4 = it }; if (label[1] == '4' && it) v2 = true }); Text(label) } }; if (v4) Text("v4 需要同时启用 v2，并会额外保存 .idsig 文件。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant); OutlinedTextField(password, { password = it }, label = { Text("密钥密码") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()); Spacer(Modifier.height(12.dp)); Button({ if (apk == null || selected == null) report("请选择 APK 和密钥") else { idsigData = null; outUri = null; saveApk.launch("signed-${displayName(context, apk!!)}") } }, enabled = apk != null && selected != null, modifier = Modifier.fillMaxWidth()) { Text("选择输出位置") }; if (outUri != null) Button({ scope.launch { try { val output = withContext(Dispatchers.IO) { val input = File.createTempFile("input", ".apk", context.cacheDir); context.contentResolver.openInputStream(apk!!)?.use { source -> input.outputStream().use { dest -> source.copyTo(dest) } } ?: error("无法读取 APK"); val outputFile = File.createTempFile("signed", ".apk", context.cacheDir); SigningEngine.sign(input, outputFile, KeyStoreRepository(context).read(selected!!), selected!!.alias, password.toCharArray(), SignOptions(v1, v2, v3, v4)); context.contentResolver.openOutputStream(outUri!!)?.use { dest -> outputFile.inputStream().use { it.copyTo(dest) } } ?: error("无法保存签名 APK"); val idsig = File(outputFile.path + ".idsig"); val result = if (v4 && idsig.exists()) idsig.readBytes() else null; input.delete(); idsig.delete(); outputFile.delete(); result }; idsigData = output; if (v4 && output != null) saveIdsig.launch("signed-${displayName(context, apk!!)}.idsig") else report(if (v4) "APK 签名完成，但未生成 idsig。" else "签名完成，输出文件已保存") } catch (e: Exception) { report("签名失败：${e.message}") } } }, modifier = Modifier.fillMaxWidth()) { Text("开始签名") }
+@Composable
+private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPreferences, preferences: PreferencesRepository, report: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var apk by remember { mutableStateOf<Uri?>(null) }; var selected by remember(keys) { mutableStateOf(keys.firstOrNull()) }; var password by remember { mutableStateOf("") }
+    var expanded by remember { mutableStateOf(false) }; var v1 by remember { mutableStateOf(true) }; var v2 by remember { mutableStateOf(true) }; var v3 by remember { mutableStateOf(true) }; var v4 by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { apk = it }
+    Text("签名 APK", style = MaterialTheme.typography.headlineSmall)
+    Text("使用本地证书签名；签名后应用身份会变为所选密钥。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(12.dp))
+    OutlinedButton({ picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }, Modifier.fillMaxWidth()) { Text(apk?.let { displayName(context, it) } ?: "选择 .apk 文件") }
+    Spacer(Modifier.height(10.dp))
+    if (keys.isEmpty()) Text("请先创建签名密钥。", color = MaterialTheme.colorScheme.error) else ExposedDropdownMenuBox(expanded, { expanded = it }) {
+        OutlinedTextField(selected?.let { "${it.displayName} · ${it.alias}" } ?: "选择密钥", {}, readOnly = true, label = { Text("签名密钥") }, modifier = Modifier.menuAnchor().fillMaxWidth())
+        DropdownMenu(expanded, { expanded = false }) { keys.forEach { key -> DropdownMenuItem(text = { Text("${key.displayName} · ${key.alias}") }, onClick = { selected = key; expanded = false }) } }
+    }
+    Spacer(Modifier.height(12.dp)); Text("签名方案", style = MaterialTheme.typography.titleMedium)
+    listOf("v1（JAR）" to 1, "v2（APK）" to 2, "v3（APK）" to 3, "v4（idsig）" to 4).forEach { (title, number) ->
+        val checked = when (number) { 1 -> v1; 2 -> v2; 3 -> v3; else -> v4 }
+        Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked, { value -> when (number) { 1 -> v1 = value; 2 -> v2 = value; 3 -> v3 = value; else -> { v4 = value; if (value) v2 = true } } }); Text(title) }
+    }
+    OutlinedTextField(password, { password = it }, label = { Text("密钥密码") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+    Spacer(Modifier.height(12.dp))
+    Button(enabled = apk != null && selected != null, modifier = Modifier.fillMaxWidth(), onClick = {
+        val source = apk ?: return@Button; val key = selected ?: return@Button
+        scope.launch {
+            try {
+                val destination = when (prefs.storage) {
+                    StorageMode.INTERNAL -> null
+                    StorageMode.EXTERNAL, StorageMode.DOWNLOAD_APKS -> preferences.read().downloadTree?.let(Uri::parse)
+                }
+                if (prefs.storage != StorageMode.INTERNAL && destination == null) error("请先到设置中授权输出文件夹")
+                val savedPath = withContext(Dispatchers.IO) {
+                    val input = File.createTempFile("source-", ".apk", context.cacheDir)
+                    context.contentResolver.openInputStream(source)?.use { from -> input.outputStream().use { to -> from.copyTo(to) } } ?: error("无法读取 APK")
+                    val output = File.createTempFile("signed-", ".apk", context.cacheDir)
+                    try {
+                        SigningEngine.sign(input, output, KeyStoreRepository(context).read(key), key.alias, password.toCharArray(), SignOptions(v1, v2, v3, v4))
+                        val baseName = "signed-${displayName(context, source)}"
+                        val apkUri = if (prefs.storage == StorageMode.INTERNAL) {
+                            val target = File(context.filesDir, baseName); output.copyTo(target, overwrite = true); Uri.fromFile(target)
+                        } else {
+                    val tree = if (prefs.storage == StorageMode.DOWNLOAD_APKS) resolveDownloadApks(context, destination!!) else destination!!
+                            writeDocument(context, tree, baseName, "application/vnd.android.package-archive", output.inputStream())
+                        }
+                        val idsigFile = File(output.path + ".idsig")
+                        if (v4 && idsigFile.exists() && prefs.storage != StorageMode.INTERNAL) writeDocument(context, tree, "$baseName.idsig", "application/octet-stream", idsigFile.inputStream())
+                        else if (v4 && idsigFile.exists() && prefs.storage == StorageMode.INTERNAL) idsigFile.copyTo(File(context.filesDir, "$baseName.idsig"), overwrite = true)
+                        apkUri.toString()
+                    } finally { input.delete(); File(output.path + ".idsig").delete(); output.delete() }
+                }
+                report("签名完成：$savedPath" + if (v4) "（如已生成，配套 .idsig 已一并保存）" else "")
+            } catch (e: Exception) { report("签名失败：${e.message}") }
+        }
+    }) { Text("签名并保存") }
+    Text(when (prefs.storage) { StorageMode.INTERNAL -> "保存到应用内部文件目录（其他应用不可直接浏览）"; StorageMode.EXTERNAL -> "保存到设置中授权的外部文件夹"; StorageMode.DOWNLOAD_APKS -> "保存到 Download/apks" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-private fun displayName(context: Context, uri: Uri): String { val c = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null); c?.use { if (it.moveToFirst()) return it.getString(0) }; return DocumentFile.fromSingleUri(context, uri)?.name ?: "selected.apk" }
+private fun writeDocument(context: Context, tree: Uri, name: String, mime: String, source: java.io.InputStream): Uri {
+    source.use { input ->
+        val dir = DocumentFile.fromTreeUri(context, tree) ?: error("无法打开授权目录")
+        val safeName = name.replace('/', '_').replace('\\', '_')
+        dir.findFile(safeName)?.delete()
+        val file = dir.createFile(mime, safeName) ?: error("无法创建输出文件")
+        context.contentResolver.openOutputStream(file.uri, "w")?.use { output -> input.copyTo(output) } ?: error("无法写入输出文件")
+        return file.uri
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsPanel(context: Context, prefs: UserPreferences, repository: PreferencesRepository, changed: () -> Unit, chooseBackground: () -> Unit) {
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+            repository.setDownloadTree(uri.toString()); changed()
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("个性化", style = MaterialTheme.typography.headlineSmall)
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = prefs.cardOpacity))) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("外观", style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) { Text("莫奈动态取色"); Text("Android 12+ 跟随系统壁纸配色", style = MaterialTheme.typography.bodySmall) }
+                    Switch(prefs.dynamicColor, { repository.setDynamic(it); changed() })
+                }
+                if (!prefs.dynamicColor) {
+                    Text("自定义主题色")
+                    val swatches = listOf(0xFF6750A4L, 0xFF006D3BL, 0xFF0061A4L, 0xFFBA1A1AL, 0xFF7D5260L, 0xFF805610L)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { swatches.forEach { color -> FilterChip(prefs.seedColor == color, { repository.setSeed(color); changed() }, label = { Text("●") }) } }
+                    Text("点选色块即可应用；莫奈取色关闭时生效。", style = MaterialTheme.typography.bodySmall)
+                }
+                Text("卡片不透明度 ${(prefs.cardOpacity * 100).toInt()}%")
+                Slider(prefs.cardOpacity, { repository.setOpacity(it); changed() }, valueRange = .35f..1f)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(chooseBackground) { Text(if (prefs.background == null) "自定义背景" else "更换背景") }
+                    if (prefs.background != null) OutlinedButton({ repository.setBackground(null); changed() }) { Text("清除") }
+                }
+            }
+        }
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = prefs.cardOpacity))) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("APK 存储位置", style = MaterialTheme.typography.titleMedium)
+                listOf(StorageMode.INTERNAL to "应用内部存储", StorageMode.EXTERNAL to "外部存储文件夹", StorageMode.DOWNLOAD_APKS to "Download/apks").forEach { (mode, label) ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.RadioButton(prefs.storage == mode, { repository.setStorage(mode); changed() })
+                        Column { Text(label); Text(when (mode) { StorageMode.INTERNAL -> "私有目录"; StorageMode.EXTERNAL -> "通过系统选择器授权目录"; StorageMode.DOWNLOAD_APKS -> "先选择 Download 文件夹" }, style = MaterialTheme.typography.bodySmall) }
+                    }
+                    if (prefs.storage == mode && mode != StorageMode.INTERNAL) OutlinedButton({ folderPicker.launch(null) }) { Text(if (prefs.downloadTree == null) "授权文件夹" else "更换授权文件夹") }
+                }
+                if (prefs.storage != StorageMode.INTERNAL && prefs.downloadTree == null) Text("选择文件夹后才能保存。Download/apks 模式会在授权目录下创建 apks 子目录。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Text("密钥库始终保存在应用私有目录并由 Android Keystore 加密。Download/apks 模式会在选定的 Download 根目录下创建 apks 文件夹。", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun displayName(context: Context, uri: Uri): String {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) return it.getString(0) }
+    return DocumentFile.fromSingleUri(context, uri)?.name ?: "selected.apk"
+}

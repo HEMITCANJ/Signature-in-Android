@@ -25,3 +25,11 @@ gradle assembleDebug
 ## 安全提示
 
 应用不会上传 APK、密码或私钥。密钥库数据库受本机 Android Keystore 保护，但这不替代备份：遗失应用数据或设备密钥后，密钥无法恢复。APK v1 对旧版 Android 兼容性较好；新应用建议至少启用 v2。安装前请核对输入 APK 与输出签名，重签名不能保留原开发者身份。
+
+## GitHub Actions
+
+`.github/workflows/android.yml` 会在 push、PR 和手动触发时构建 debug APK 并上传 artifact；推送 `v*` 标签时也会上传未签名 release APK。该 CI 不含发布签名密钥，产物需要用户自行用应用或安全的发布流程签名。
+
+## 个性化设置
+
+设置页支持选择本地背景图、调整卡片不透明度、在 Android 12+ 使用系统莫奈动态色或选预设主题色，以及设置 APK 输出位置。外部目录与 Download 目录通过 Android 系统文件夹选择器授权；`Download/apks` 模式会在授权的 Download 根目录下创建 `apks` 子目录。签名密钥始终留在应用私有目录，不随 APK 输出设置改变。
