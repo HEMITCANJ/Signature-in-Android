@@ -28,7 +28,7 @@ gradle assembleDebug
 
 ## GitHub Actions
 
-`.github/workflows/android.yml` 会在 push、PR 和手动触发时构建 debug APK 并上传 artifact；推送 `v*` 标签时也会上传未签名 release APK。该 CI 不含发布签名密钥，产物需要用户自行用应用或安全的发布流程签名。
+`.github/workflows/android.yml` 会在 push、PR 和手动触发时使用 GitHub Ubuntu runner 预装的 Android SDK，并显式安装 `platform-tools`、Android 35 平台和 `build-tools;35.0.0`，然后构建 debug APK 并上传 artifact；推送 `v*` 标签时也会上传未签名 release APK。该 CI 不含发布签名密钥，产物需要用户自行用应用或安全的发布流程签名。
 
 ## 个性化设置
 

@@ -18,7 +18,7 @@ Open this directory in Android Studio (Android SDK 35 and JDK 17 required). No G
 
 ## GitHub Actions
 
-`.github/workflows/android.yml` builds and uploads a debug APK on pushes, pull requests, and manual runs. A `v*` tag additionally uploads an unsigned release APK. No release signing secret is stored in CI; sign release artifacts separately.
+`.github/workflows/android.yml` uses the Android SDK preinstalled on the GitHub Ubuntu runner, explicitly installs `platform-tools`, the Android 35 platform, and `build-tools;35.0.0`, then builds and uploads a debug APK on pushes, pull requests, and manual runs. A `v*` tag additionally uploads an unsigned release APK. No release signing secret is stored in CI; sign release artifacts separately.
 
 ## Personalization
 
