@@ -179,14 +179,19 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
                     try {
                         SigningEngine.sign(input, output, KeyStoreRepository(context).read(key), key.alias, password.toCharArray(), SignOptions(v1, v2, v3, v4))
                         val baseName = "signed-${displayName(context, source)}"
-                        val outputTree = if (prefs.storage == StorageMode.INTERNAL) null else if (prefs.storage == StorageMode.DOWNLOAD_APKS) resolveDownloadApks(context, destination!!) else destination!!
+                        val outputTree = if (prefs.storage == StorageMode.INTERNAL) null else if (prefs.storage == StorageMode.DOWNLOAD_APKS) {
+                            resolveDownloadApks(context, destination!!)
+                        } else {
+                            DocumentFile.fromTreeUri(context, destination!!) ?: error("无法打开授权目录")
+                        }
                         val apkUri = if (prefs.storage == StorageMode.INTERNAL) {
                             val target = File(context.filesDir, baseName); output.copyTo(target, overwrite = true); Uri.fromFile(target)
                         } else {
                             writeDocument(context, outputTree!!, baseName, "application/vnd.android.package-archive", output.inputStream())
                         }
                         val idsigFile = File(output.path + ".idsig")
-                        if (v4 && idsigFile.exists() && outputTree != null) writeDocument(context, outputTree, "$baseName.idsig", "application/octet-stream", idsigFile.inputStream())
+                        if (v4 && !idsigFile.exists()) error("v4 签名未生成 .idsig 文件")
+                        if (v4 && outputTree != null) writeDocument(context, outputTree, "$baseName.idsig", "application/octet-stream", idsigFile.inputStream())
                         else if (v4 && idsigFile.exists() && prefs.storage == StorageMode.INTERNAL) idsigFile.copyTo(File(context.filesDir, "$baseName.idsig"), overwrite = true)
                         apkUri.toString()
                     } finally { input.delete(); File(output.path + ".idsig").delete(); output.delete() }
@@ -198,9 +203,9 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
     Text(when (prefs.storage) { StorageMode.INTERNAL -> "保存到应用内部文件目录（其他应用不可直接浏览）"; StorageMode.EXTERNAL -> "保存到设置中授权的外部文件夹"; StorageMode.DOWNLOAD_APKS -> "保存到 Download/apks" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-private fun writeDocument(context: Context, tree: Uri, name: String, mime: String, source: java.io.InputStream): Uri {
+private fun writeDocument(context: Context, dir: DocumentFile, name: String, mime: String, source: java.io.InputStream): Uri {
     source.use { input ->
-        val dir = DocumentFile.fromTreeUri(context, tree) ?: error("无法打开授权目录")
+        require(dir.isDirectory && dir.canWrite()) { "输出目录不可写" }
         val safeName = name.replace('/', '_').replace('\\', '_')
         dir.findFile(safeName)?.delete()
         val file = dir.createFile(mime, safeName) ?: error("无法创建输出文件")

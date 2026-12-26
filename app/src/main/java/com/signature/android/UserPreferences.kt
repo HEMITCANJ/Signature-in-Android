@@ -32,10 +32,10 @@ class PreferencesRepository(context: Context) {
     fun setDownloadTree(value: String?) = prefs.edit().putString("downloadTree", value).apply()
 }
 
-fun resolveDownloadApks(context: Context, tree: Uri): android.net.Uri {
+fun resolveDownloadApks(context: Context, tree: Uri): androidx.documentfile.provider.DocumentFile {
     val root = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, tree)
         ?: error("无法访问所选文件夹")
     require(root.canWrite()) { "所选文件夹不可写" }
     val apks = if (root.name.equals("apks", true)) root else root.findFile("apks") ?: root.createDirectory("apks")
-    return (apks ?: error("无法创建 apks 文件夹")).uri
+    return (apks ?: error("无法创建 apks 文件夹")).also { require(it.isDirectory && it.canWrite()) { "apks 不是可写目录" } }
 }

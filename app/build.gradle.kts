@@ -12,7 +12,13 @@ android { namespace = "com.signature.android"; compileSdk = 35
     defaultConfig { applicationId = "com.signature.android"; minSdk = 24; targetSdk = 34; versionCode = 1; versionName = "0.0.1ab" }
     buildFeatures { compose = true }
     packaging {
-        resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // BouncyCastle modules each package this multi-release OSGi manifest path.
+            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            excludes += "META-INF/versions/**/OSGI-INF/MANIFEST.MF"
+            excludes += "/META-INF/versions/**/OSGI-INF/MANIFEST.MF"
+        }
         jniLibs {
             useLegacyPackaging = true
             keepDebugSymbols += "**/libandroidx.graphics.path.so"
