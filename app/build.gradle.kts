@@ -11,7 +11,13 @@ java {
 android { namespace = "com.signature.android"; compileSdk = 35
     defaultConfig { applicationId = "com.signature.android"; minSdk = 24; targetSdk = 34; versionCode = 1; versionName = "0.0.1ab" }
     buildFeatures { compose = true }
-    packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+    packaging {
+        resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/libandroidx.graphics.path.so"
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -31,5 +37,6 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("com.android.tools.build:apksig:8.6.1")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

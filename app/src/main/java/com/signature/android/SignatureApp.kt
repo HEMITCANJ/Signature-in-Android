@@ -179,14 +179,14 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
                     try {
                         SigningEngine.sign(input, output, KeyStoreRepository(context).read(key), key.alias, password.toCharArray(), SignOptions(v1, v2, v3, v4))
                         val baseName = "signed-${displayName(context, source)}"
+                        val outputTree = if (prefs.storage == StorageMode.INTERNAL) null else if (prefs.storage == StorageMode.DOWNLOAD_APKS) resolveDownloadApks(context, destination!!) else destination!!
                         val apkUri = if (prefs.storage == StorageMode.INTERNAL) {
                             val target = File(context.filesDir, baseName); output.copyTo(target, overwrite = true); Uri.fromFile(target)
                         } else {
-                    val tree = if (prefs.storage == StorageMode.DOWNLOAD_APKS) resolveDownloadApks(context, destination!!) else destination!!
-                            writeDocument(context, tree, baseName, "application/vnd.android.package-archive", output.inputStream())
+                            writeDocument(context, outputTree!!, baseName, "application/vnd.android.package-archive", output.inputStream())
                         }
                         val idsigFile = File(output.path + ".idsig")
-                        if (v4 && idsigFile.exists() && prefs.storage != StorageMode.INTERNAL) writeDocument(context, tree, "$baseName.idsig", "application/octet-stream", idsigFile.inputStream())
+                        if (v4 && idsigFile.exists() && outputTree != null) writeDocument(context, outputTree, "$baseName.idsig", "application/octet-stream", idsigFile.inputStream())
                         else if (v4 && idsigFile.exists() && prefs.storage == StorageMode.INTERNAL) idsigFile.copyTo(File(context.filesDir, "$baseName.idsig"), overwrite = true)
                         apkUri.toString()
                     } finally { input.delete(); File(output.path + ".idsig").delete(); output.delete() }
