@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.signature.android
 
 import android.content.Context
@@ -57,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -96,8 +99,12 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
 
     Box(Modifier.fillMaxSize()) {
         prefs.background?.let { raw ->
-            val bitmap = remember(raw) { runCatching { context.contentResolver.openInputStream(Uri.parse(raw))?.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() }.getOrNull() }
-            bitmap?.let { Image(it, null, Modifier.fillMaxSize().blur(prefs.backgroundBlur.dp), contentScale = ContentScale.Crop, alpha = .22f) }
+            val bitmap = produceState<ImageBitmap?>(initialValue = null, key1 = raw) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching { loadBackground(context, Uri.parse(raw)) }.getOrNull()
+                }
+            }
+            bitmap.value?.let { Image(it, null, Modifier.fillMaxSize().blur(prefs.backgroundBlur.dp), contentScale = ContentScale.Crop, alpha = .22f) }
         }
         Scaffold(
             containerColor = Color.Transparent,
@@ -130,7 +137,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
                 val info = "alias=${created.alias}\nname=${request.name}\norganization=${request.organization}\ncountry=${request.country}\npassword=${String(request.password)}\nvalidityDays=${request.days}"
                 clipboard.setText(AnnotatedString(info))
                 message = "All key information has been copied, please keep it properly.\n已复制您的密钥的全部信息，请妥善保管。"
-            } catch (e: Exception) { message = e.message ?: "创建失败" }
+            } catch (e: Exception) { message = e.message ?: "创建失败" } finally { request.password.fill('\u0000') }
         }
     }
     if (showImport) ImportKeyDialog(context, keyRepo, { showImport = false }, { keys = keyRepo.list(); showImport = false; message = "密钥已导入" })
@@ -155,6 +162,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
 private fun PolygonLoadingIndicator() {
     val transition = rememberInfiniteTransition(label = "polygon-loader")
     val rotation by transition.animateFloat(0f, 360f, infiniteRepeatable(tween(1200)), label = "polygon-rotation")
+    val primary = MaterialTheme.colorScheme.primary
     Canvas(Modifier.padding(2.dp).height(20.dp).fillMaxWidth(.08f)) {
         val radius = size.minDimension / 2f
         val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
@@ -165,7 +173,7 @@ private fun PolygonLoadingIndicator() {
             if (index == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
         }
         path.close()
-        drawPath(path, MaterialTheme.colorScheme.primary)
+        drawPath(path, primary)
     }
 }
 
@@ -178,6 +186,7 @@ private fun MorphingProgressBar(progress: Float, running: Boolean) {
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
         label = "curve-amount"
     )
+    val primary = MaterialTheme.colorScheme.primary
     Canvas(Modifier.fillMaxWidth().height(12.dp)) {
         val y = size.height / 2f
         val end = size.width * progress.coerceIn(0f, 1f)
@@ -186,7 +195,7 @@ private fun MorphingProgressBar(progress: Float, running: Boolean) {
             moveTo(0f, y)
             cubicTo(end * .28f, y - amplitude, end * .72f, y + amplitude, end, y)
         }
-        drawPath(path, MaterialTheme.colorScheme.primary, style = androidx.compose.ui.graphics.drawscope.Stroke(size.height * .55f, cap = StrokeCap.Round))
+        drawPath(path, primary, style = androidx.compose.ui.graphics.drawscope.Stroke(size.height * .55f, cap = StrokeCap.Round))
     }
 }
 
@@ -194,7 +203,7 @@ private fun MorphingProgressBar(progress: Float, running: Boolean) {
 private fun KeyList(keys: List<SavedKey>, opacity: Float, onImport: () -> Unit) {
     Text("签名密钥", style = MaterialTheme.typography.headlineSmall)
     Text("PKCS#12 私钥保存在应用私有目录，并由 Android Keystore 加密。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Spacer(Modifier.height(12.dp)); OutlinedButton(onImport) { Text("导入 PKCS#12 密钥") }
+    Spacer(Modifier.height(12.dp)); OutlinedButton(onImport) { Text("导入 PKCS#12 / JKS 密钥") }
     if (keys.isEmpty()) Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = opacity))) {
         Column(Modifier.padding(20.dp)) { Text("还没有密钥", style = MaterialTheme.typography.titleMedium); Text("点击右下角 + 创建 RSA 2048 密钥。") }
     } else keys.forEach { key ->
@@ -219,39 +228,58 @@ private fun CreateKeyDialog(onCancel: () -> Unit, onCreate: (KeyRequest) -> Unit
         } }, confirmButton = { Button(enabled = password == confirm && password.length >= 6, onClick = { onCreate(KeyRequest(alias.trim(), name.trim(), organization.trim(), country.trim(), password.toCharArray(), days.toIntOrNull() ?: 3650)) }) { Text("创建") } }, dismissButton = { OutlinedButton(onCancel) { Text("取消") } })
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportKeyDialog(context: Context, repository: KeyStoreRepository, onCancel: () -> Unit, onImported: () -> Unit) {
-    var file by remember { mutableStateOf<Uri?>(null) }; var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var format by remember { mutableStateOf("PKCS12") }; var formatOpen by remember { mutableStateOf(false) }; var error by remember { mutableStateOf<String?>(null) }
+    var file by remember { mutableStateOf<Uri?>(null) }; var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var format by remember { mutableStateOf("PKCS12") }; var formatOpen by remember { mutableStateOf(false) }; var importError by remember { mutableStateOf<String?>(null) }; var importing by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file = it }
-    AlertDialog(onDismissRequest = onCancel, title = { Text("导入 PKCS#12 密钥") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val importScope = rememberCoroutineScope()
+    AlertDialog(onDismissRequest = onCancel, title = { Text("导入 PKCS#12 / JKS 密钥") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ExposedDropdownMenuBox(formatOpen, { formatOpen = it }) {
             OutlinedTextField(format, {}, readOnly = true, label = { Text("密钥库类型") }, modifier = Modifier.menuAnchor().fillMaxWidth())
             DropdownMenu(formatOpen, { formatOpen = false }) { listOf("PKCS12" to "P12 / PFX", "JKS" to "Java KeyStore").forEach { (value, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { format = value; formatOpen = false }) } }
         }
         OutlinedButton({ picker.launch(arrayOf("application/x-pkcs12", "application/vnd.sun.j2me.app-descriptor", "application/octet-stream")) }) { Text(file?.let { displayName(context, it) } ?: "选择密钥文件") }
-        OutlinedTextField(alias, { alias = it }, label = { Text("别名") }, singleLine = true)
+        OutlinedTextField(alias, { alias = it }, label = { Text("别名（可留空，使用密钥库第一个私钥）") }, singleLine = true)
         OutlinedTextField(name, { name = it }, label = { Text("显示名称") }, singleLine = true)
         OutlinedTextField(password, { password = it }, label = { Text("密钥库密码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    } }, confirmButton = { Button(enabled = file != null && alias.isNotBlank() && name.isNotBlank(), onClick = {
-        try {
-            val bytes = context.contentResolver.openInputStream(file!!)?.use { it.readBytes() } ?: error("无法读取密钥文件")
-            val source = KeyStore.getInstance(format).apply { load(bytes.inputStream(), password.toCharArray()) }
-            val sourceAlias = alias.trim().ifBlank { java.util.Collections.list(source.aliases()).firstOrNull() ?: error("密钥库中没有条目") }
-            val privateKey = source.getKey(sourceAlias, password.toCharArray()) as? java.security.PrivateKey ?: error("选中的条目不是私钥")
-            val chain = source.getCertificateChain(sourceAlias) ?: error("找不到证书链")
-            val converted = KeyStore.getInstance("PKCS12").apply { load(null, null); setKeyEntry(sourceAlias, privateKey, password.toCharArray(), chain) }
-            val out = java.io.ByteArrayOutputStream(); converted.store(out, password.toCharArray())
-            repository.import(sourceAlias, name.trim(), out.toByteArray()); onImported()
-        } catch (e: Exception) { error = e.message ?: "导入失败" }
-    }) { Text("导入") } }, dismissButton = { OutlinedButton(onCancel) { Text("取消") } })
+        importError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    } }, confirmButton = { Button(enabled = !importing && file != null && name.isNotBlank(), onClick = {
+        importing = true
+        importScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val passwordChars = password.toCharArray()
+                    try {
+                        val bytes = context.contentResolver.openInputStream(file!!)?.use { it.readBytes() } ?: kotlin.error("无法读取密钥文件")
+                        val source = KeyStore.getInstance(format).apply { load(bytes.inputStream(), passwordChars) }
+                        val sourceAlias = alias.trim().ifBlank {
+                            java.util.Collections.list(source.aliases()).firstOrNull { entry ->
+                                source.isKeyEntry(entry) && runCatching { source.getKey(entry, passwordChars) is java.security.PrivateKey }.getOrDefault(false)
+                            } ?: kotlin.error("密钥库中没有私钥条目")
+                        }
+                        val privateKey = source.getKey(sourceAlias, passwordChars) as? java.security.PrivateKey ?: kotlin.error("选中的条目不是私钥")
+                        val chain = source.getCertificateChain(sourceAlias) ?: kotlin.error("找不到证书链")
+                    val targetAlias = importedAlias(sourceAlias)
+                    require(targetAlias == sourceAlias || alias.trim().isBlank()) { "别名包含不支持的字符，请留空后自动转换" }
+                    val converted = KeyStore.getInstance("PKCS12").apply { load(null, null); setKeyEntry(targetAlias, privateKey, passwordChars, chain) }
+                    val out = java.io.ByteArrayOutputStream(); converted.store(out, passwordChars)
+                    val encryptedInput = out.toByteArray()
+                    try { repository.import(targetAlias, name.trim(), encryptedInput) } finally { encryptedInput.fill(0) }
+                        Result.success(Unit)
+                    } finally { passwordChars.fill('\u0000') }
+                } catch (e: Exception) { Result.failure<Unit>(e) }
+            }
+            result.onSuccess { importing = false; onImported() }.onFailure { importing = false; importError = it.message ?: "导入失败" }
+        }
+    }) { Text(if (importing) "导入中…" else "导入") } }, dismissButton = { OutlinedButton(enabled = !importing, onClick = onCancel) { Text("取消") } })
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPreferences, preferences: PreferencesRepository, report: (String) -> Unit, updateTask: (SigningTask) -> Unit) {
     val scope = rememberCoroutineScope()
-    var apk by remember { mutableStateOf<Uri?>(null) }; var selected by remember(keys) { mutableStateOf(keys.firstOrNull()) }; var password by remember { mutableStateOf("") }
+    var apk by remember { mutableStateOf<Uri?>(null) }; var selected by remember(keys) { mutableStateOf(keys.firstOrNull()) }; var password by remember { mutableStateOf("") }; var signing by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }; var v1 by remember { mutableStateOf(true) }; var v2 by remember { mutableStateOf(true) }; var v3 by remember { mutableStateOf(true) }; var v4 by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { apk = it }
     Text("签名 APK", style = MaterialTheme.typography.headlineSmall)
@@ -270,10 +298,13 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
     }
     OutlinedTextField(password, { password = it }, label = { Text("密钥密码") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
     Spacer(Modifier.height(12.dp))
-    Button(enabled = apk != null && selected != null, modifier = Modifier.fillMaxWidth(), onClick = {
+    Button(enabled = !signing && apk != null && selected != null, modifier = Modifier.fillMaxWidth(), onClick = {
         val source = apk ?: return@Button; val key = selected ?: return@Button
         val taskId = java.util.UUID.randomUUID().toString()
         val taskTitle = "签名：${displayName(context, source)}"
+        val signingPassword = password.toCharArray()
+        password = ""
+        signing = true
         updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.02f, "准备中"))
         scope.launch {
             try {
@@ -285,12 +316,14 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
                 if (prefs.storage != StorageMode.INTERNAL && destination == null) error("请先到设置中授权输出文件夹")
                 val savedPath = withContext(Dispatchers.IO) {
                     val input = File.createTempFile("source-", ".apk", context.cacheDir)
-                    context.contentResolver.openInputStream(source)?.use { from -> input.outputStream().use { to -> from.copyTo(to) } } ?: error("无法读取 APK")
-                    val output = File.createTempFile("signed-", ".apk", context.cacheDir)
+                    var output: File? = null
                     try {
+                        context.contentResolver.openInputStream(source)?.use { from -> input.outputStream().use { to -> from.copyTo(to) } } ?: error("无法读取 APK")
+                        output = File.createTempFile("signed-", ".apk", context.cacheDir)
+                        val signedOutput = output ?: error("无法创建输出文件")
                         updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.42f, "生成签名"))
-                        SigningEngine.sign(input, output, KeyStoreRepository(context).read(key), key.alias, password.toCharArray(), SignOptions(v1, v2, v3, v4))
-                        val baseName = "signed-${displayName(context, source)}"
+                        SigningEngine.sign(input, signedOutput, KeyStoreRepository(context).read(key), key.alias, signingPassword, SignOptions(v1, v2, v3, v4))
+                        val baseName = signedOutputName(displayName(context, source))
                         val outputTree = if (prefs.storage == StorageMode.INTERNAL) null else if (prefs.storage == StorageMode.DOWNLOAD_APKS) {
                             resolveDownloadApks(context, destination!!)
                         } else {
@@ -298,22 +331,22 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
                         }
                         updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.82f, "写入输出文件"))
                         val apkUri = if (prefs.storage == StorageMode.INTERNAL) {
-                            val target = File(context.filesDir, baseName); output.copyTo(target, overwrite = true); Uri.fromFile(target)
+                            val target = File(context.filesDir, baseName); signedOutput.copyTo(target, overwrite = true); Uri.fromFile(target)
                         } else {
-                            writeDocument(context, outputTree!!, baseName, "application/vnd.android.package-archive", output.inputStream())
+                            writeDocument(context, outputTree!!, baseName, "application/vnd.android.package-archive", signedOutput.inputStream())
                         }
-                        val idsigFile = File(output.path + ".idsig")
+                        val idsigFile = File(signedOutput.path + ".idsig")
                         if (v4 && !idsigFile.exists()) error("v4 签名未生成 .idsig 文件")
                         if (v4 && outputTree != null) writeDocument(context, outputTree, "$baseName.idsig", "application/octet-stream", idsigFile.inputStream())
                         else if (v4 && idsigFile.exists() && prefs.storage == StorageMode.INTERNAL) idsigFile.copyTo(File(context.filesDir, "$baseName.idsig"), overwrite = true)
                         apkUri.toString()
-                    } finally { input.delete(); File(output.path + ".idsig").delete(); output.delete() }
+                    } finally { input.delete(); output?.let { File(it.path + ".idsig").delete(); it.delete() } }
                 }
                 updateTask(SigningTask(taskId, taskTitle, TaskState.SUCCESS, 1f, "完成"))
                 report("签名完成：$savedPath" + if (v4) "（配套 .idsig 已保存）" else "")
-            } catch (e: Exception) { updateTask(SigningTask(taskId, taskTitle, TaskState.FAILED, 1f, "失败", e.message)); report("签名失败：${e.message}") }
+            } catch (e: Exception) { updateTask(SigningTask(taskId, taskTitle, TaskState.FAILED, 1f, "失败", e.message)); report("签名失败：${e.message}") } finally { signingPassword.fill('\u0000'); signing = false }
         }
-    }) { Text("签名并保存") }
+    }) { Text(if (signing) "签名中…" else "签名并保存") }
     Text(when (prefs.storage) { StorageMode.INTERNAL -> "保存到应用内部文件目录（其他应用不可直接浏览）"; StorageMode.EXTERNAL -> "保存到设置中授权的外部文件夹"; StorageMode.DOWNLOAD_APKS -> "保存到 Download/apks" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
@@ -382,4 +415,26 @@ private fun SettingsPanel(context: Context, prefs: UserPreferences, repository: 
 private fun displayName(context: Context, uri: Uri): String {
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) return it.getString(0) }
     return DocumentFile.fromSingleUri(context, uri)?.name ?: "selected.apk"
+}
+
+private fun signedOutputName(name: String): String {
+    val leaf = name.substringAfterLast('/').substringAfterLast('\\')
+    val clean = leaf.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "selected.apk" }
+    val stem = clean.substringBeforeLast('.', clean).ifBlank { "selected" }
+    return "signed-${stem.take(160)}.apk"
+}
+
+private fun importedAlias(value: String): String {
+    val normalized = value.map { if (it.isLetterOrDigit() || it == '.' || it == '_' || it == '-') it else '_' }.joinToString("")
+    return normalized.take(40).ifBlank { "imported-key" }
+}
+
+private fun loadBackground(context: Context, uri: Uri): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 }
+    return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options)?.asImageBitmap() }
 }
