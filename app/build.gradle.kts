@@ -4,11 +4,21 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+java {
+    toolchain { languageVersion.set(JavaLanguageVersion.of(17)) }
+}
+
 android { namespace = "com.signature.android"; compileSdk = 35
     defaultConfig { applicationId = "com.signature.android"; minSdk = 24; targetSdk = 34; versionCode = 1; versionName = "0.0.1ab" }
     buildFeatures { compose = true }
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
 }
+
+kotlin { jvmToolchain(17) }
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
