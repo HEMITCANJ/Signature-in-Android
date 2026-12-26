@@ -44,4 +44,10 @@ class KeyStoreRepository(private val context: Context) {
         runCatching { p.split('|').takeIf { it.size == 3 && it[0].isNotBlank() && it[2].isNotBlank() }?.let { SavedKey(it[0], it[1], it[2]) } }.getOrNull()
     }.sortedBy { it.alias }
     fun read(item: SavedKey): ByteArray = crypt(java.io.File(dir, item.fileName).readBytes(), false)
+
+    fun import(alias: String, name: String, p12: ByteArray): SavedKey {
+        require(alias.matches(Regex("[A-Za-z0-9._-]{1,40}"))) { "别名只能包含字母、数字、点、下划线和短横线" }
+        require(name.isNotBlank()) { "证书名称不能为空" }
+        return save(alias, name, p12)
+    }
 }

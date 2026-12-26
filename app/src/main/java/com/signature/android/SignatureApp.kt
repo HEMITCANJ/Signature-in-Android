@@ -55,13 +55,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.KeyStore
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,9 +73,10 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
     val keyRepo = remember { KeyStoreRepository(context) }
     val preferenceRepo = remember { PreferencesRepository(context) }
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     var keys by remember { mutableStateOf(keyRepo.list()) }
     var tab by remember { mutableIntStateOf(0) }
-    var showCreate by remember { mutableStateOf(false) }
+    var showCreate by remember { mutableStateOf(false) }; var showImport by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -83,7 +88,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
     Box(Modifier.fillMaxSize()) {
         prefs.background?.let { raw ->
             val bitmap = remember(raw) { runCatching { context.contentResolver.openInputStream(Uri.parse(raw))?.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() }.getOrNull() }
-            bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = .22f) }
+            bitmap?.let { Image(it, null, Modifier.fillMaxSize().blur(prefs.backgroundBlur.dp), contentScale = ContentScale.Crop, alpha = .22f) }
         }
         Scaffold(
             containerColor = Color.Transparent,
@@ -96,7 +101,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) { labels.forEachIndexed { index, item -> SegmentedButton(tab == index, { tab = index }, SegmentedButtonDefaults.itemShape(index, labels.size), icon = { Icon(item.second, null) }, label = { Text(item.first) }) } }
                 Spacer(Modifier.height(16.dp))
                 when (tab) {
-                    0 -> KeyList(keys, prefs.cardOpacity)
+                    0 -> KeyList(keys, prefs.cardOpacity, { showImport = true })
                     1 -> SignPanel(context, keys, prefs, preferenceRepo) { message = it }
                     else -> SettingsPanel(context, prefs, preferenceRepo, onPrefsChanged, { backgroundPicker.launch(arrayOf("image/*")) })
                 }
@@ -107,18 +112,22 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
         scope.launch {
             try {
                 val created = withContext(Dispatchers.IO) { SigningEngine.createKey(request, keyRepo) }
-                keys = keyRepo.list(); showCreate = false; message = "密钥已安全保存：${created.alias}"
+                keys = keyRepo.list(); showCreate = false
+                val info = "alias=${created.alias}\nname=${request.name}\norganization=${request.organization}\ncountry=${request.country}\npassword=${String(request.password)}\nvalidityDays=${request.days}"
+                clipboard.setText(AnnotatedString(info))
+                message = "All key information has been copied, please keep it properly.\n已复制您的密钥的全部信息，请妥善保管。"
             } catch (e: Exception) { message = e.message ?: "创建失败" }
         }
     }
+    if (showImport) ImportKeyDialog(context, keyRepo, { showImport = false }, { keys = keyRepo.list(); showImport = false; message = "密钥已导入" })
     message?.let { AlertDialog(onDismissRequest = { message = null }, title = { Text("提示") }, text = { Text(it) }, confirmButton = { Button({ message = null }) { Text("知道了") } }) }
 }
 
 @Composable
-private fun KeyList(keys: List<SavedKey>, opacity: Float) {
+private fun KeyList(keys: List<SavedKey>, opacity: Float, onImport: () -> Unit) {
     Text("签名密钥", style = MaterialTheme.typography.headlineSmall)
     Text("PKCS#12 私钥保存在应用私有目录，并由 Android Keystore 加密。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(12.dp)); OutlinedButton(onImport) { Text("导入 PKCS#12 密钥") }
     if (keys.isEmpty()) Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = opacity))) {
         Column(Modifier.padding(20.dp)) { Text("还没有密钥", style = MaterialTheme.typography.titleMedium); Text("点击右下角 + 创建 RSA 2048 密钥。") }
     } else keys.forEach { key ->
@@ -130,14 +139,32 @@ private fun KeyList(keys: List<SavedKey>, opacity: Float) {
 
 @Composable
 private fun CreateKeyDialog(onCancel: () -> Unit, onCreate: (KeyRequest) -> Unit) {
-    var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var days by remember { mutableStateOf("3650") }
+    var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var organization by remember { mutableStateOf("") }; var country by remember { mutableStateOf("CN") }; var password by remember { mutableStateOf("") }; var confirm by remember { mutableStateOf("") }; var days by remember { mutableStateOf("3650") }
     AlertDialog(onDismissRequest = onCancel, title = { Text("创建签名密钥") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(alias, { alias = it }, label = { Text("别名") }, singleLine = true)
             OutlinedTextField(name, { name = it }, label = { Text("证书名称") }, singleLine = true)
+            OutlinedTextField(organization, { organization = it }, label = { Text("组织名") }, singleLine = true)
+            OutlinedTextField(country, { country = it.take(2).uppercase() }, label = { Text("国家代码（2 位）") }, singleLine = true)
             OutlinedTextField(password, { password = it }, label = { Text("密钥密码（至少 6 位）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+            OutlinedTextField(confirm, { confirm = it }, label = { Text("确认密钥密码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, isError = confirm.isNotEmpty() && confirm != password)
             OutlinedTextField(days, { days = it.filter(Char::isDigit) }, label = { Text("有效期（天）") }, singleLine = true)
-        } }, confirmButton = { Button({ onCreate(KeyRequest(alias.trim(), name.trim(), password.toCharArray(), days.toIntOrNull() ?: 3650)) }) { Text("创建") } }, dismissButton = { OutlinedButton(onCancel) { Text("取消") } })
+        } }, confirmButton = { Button(enabled = password == confirm && password.length >= 6, onClick = { onCreate(KeyRequest(alias.trim(), name.trim(), organization.trim(), country.trim(), password.toCharArray(), days.toIntOrNull() ?: 3650)) }) { Text("创建") } }, dismissButton = { OutlinedButton(onCancel) { Text("取消") } })
+}
+
+@Composable
+private fun ImportKeyDialog(context: Context, repository: KeyStoreRepository, onCancel: () -> Unit, onImported: () -> Unit) {
+    var file by remember { mutableStateOf<Uri?>(null) }; var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var error by remember { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file = it }
+    AlertDialog(onDismissRequest = onCancel, title = { Text("导入 PKCS#12 密钥") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ picker.launch(arrayOf("application/x-pkcs12", "application/octet-stream", "application/x-pkcs12-certificates")) }) { Text(file?.let { displayName(context, it) } ?: "选择 .p12 / .pfx 文件") }
+        OutlinedTextField(alias, { alias = it }, label = { Text("别名") }, singleLine = true)
+        OutlinedTextField(name, { name = it }, label = { Text("显示名称") }, singleLine = true)
+        OutlinedTextField(password, { password = it }, label = { Text("密钥库密码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    } }, confirmButton = { Button(enabled = file != null && alias.isNotBlank() && name.isNotBlank(), onClick = {
+        try { val bytes = context.contentResolver.openInputStream(file!!)?.use { it.readBytes() } ?: error("无法读取密钥文件"); KeyStore.getInstance("PKCS12").apply { load(bytes.inputStream(), password.toCharArray()) }; repository.import(alias.trim(), name.trim(), bytes); onImported() } catch (e: Exception) { error = e.message ?: "导入失败" }
+    }) { Text("导入") } }, dismissButton = { OutlinedButton(onCancel) { Text("取消") } })
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -240,6 +267,8 @@ private fun SettingsPanel(context: Context, prefs: UserPreferences, repository: 
                 }
                 Text("卡片不透明度 ${(prefs.cardOpacity * 100).toInt()}%")
                 Slider(prefs.cardOpacity, { repository.setOpacity(it); changed() }, valueRange = .35f..1f)
+                Text("背景模糊度 ${prefs.backgroundBlur.toInt()}dp")
+                Slider(prefs.backgroundBlur, { repository.setBackgroundBlur(it); changed() }, valueRange = 0f..32f)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(chooseBackground) { Text(if (prefs.background == null) "自定义背景" else "更换背景") }
                     if (prefs.background != null) OutlinedButton({ repository.setBackground(null); changed() }) { Text("清除") }

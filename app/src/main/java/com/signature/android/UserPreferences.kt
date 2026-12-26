@@ -7,6 +7,7 @@ data class UserPreferences(
     val dynamicColor: Boolean = true,
     val seedColor: Long = 0xFF6750A4L,
     val cardOpacity: Float = 0.92f,
+    val backgroundBlur: Float = 0f,
     val background: String? = null,
     val storage: StorageMode = StorageMode.INTERNAL,
     val downloadTree: String? = null,
@@ -20,6 +21,7 @@ class PreferencesRepository(context: Context) {
         dynamicColor = prefs.getBoolean("dynamic", true),
         seedColor = prefs.getLong("seed", 0xFF6750A4L),
         cardOpacity = prefs.getFloat("opacity", .92f).coerceIn(.35f, 1f),
+        backgroundBlur = prefs.getFloat("backgroundBlur", 0f).coerceIn(0f, 32f),
         background = prefs.getString("background", null),
         storage = runCatching { StorageMode.valueOf(prefs.getString("storage", "INTERNAL")!!) }.getOrDefault(StorageMode.INTERNAL),
         downloadTree = prefs.getString("downloadTree", null),
@@ -27,6 +29,7 @@ class PreferencesRepository(context: Context) {
     fun setDynamic(value: Boolean) = prefs.edit().putBoolean("dynamic", value).apply()
     fun setSeed(value: Long) = prefs.edit().putLong("seed", value).apply()
     fun setOpacity(value: Float) = prefs.edit().putFloat("opacity", value.coerceIn(.35f, 1f)).apply()
+    fun setBackgroundBlur(value: Float) = prefs.edit().putFloat("backgroundBlur", value.coerceIn(0f, 32f)).apply()
     fun setBackground(value: String?) = prefs.edit().putString("background", value).apply()
     fun setStorage(value: StorageMode) = prefs.edit().putString("storage", value.name).apply()
     fun setDownloadTree(value: String?) = prefs.edit().putString("downloadTree", value).apply()
