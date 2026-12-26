@@ -1,0 +1,50 @@
+package com.signature.android
+
+import com.android.apksig.ApkSigner
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x500.X500NameBuilder
+import org.bouncycastle.asn1.x500.style.BCStyle
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.math.BigInteger
+import java.security.KeyPairGenerator
+import java.security.Security
+import java.security.cert.X509Certificate
+import java.util.Date
+import java.util.concurrent.TimeUnit
+
+data class KeyRequest(val alias: String, val name: String, val password: CharArray, val days: Int)
+data class SignOptions(val v1: Boolean, val v2: Boolean, val v3: Boolean, val v4: Boolean)
+
+object SigningEngine {
+    fun createKey(request: KeyRequest, repository: KeyStoreRepository): SavedKey {
+        require(request.alias.matches(Regex("[A-Za-z0-9._-]{1,40}"))) { "别名只能包含字母、数字、点、下划线和短横线" }
+        require(request.name.isNotBlank()) { "证书名称不能为空" }
+        require(request.password.size >= 6) { "密钥密码至少 6 位" }
+        Security.addProvider(BouncyCastleProvider())
+        val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val now = Date(); val end = Date(now.time + TimeUnit.DAYS.toMillis(request.days.toLong().coerceIn(1, 36500)))
+        val subject = X500NameBuilder(BCStyle.INSTANCE).addRDN(BCStyle.CN, request.name).build()
+        val builder = JcaX509v3CertificateBuilder(subject, BigInteger.valueOf(now.time), now, end, subject, pair.public)
+        val signer = JcaContentSignerBuilder("SHA256withRSA").setProvider("BC").build(pair.private)
+        val cert = JcaX509CertificateConverter().setProvider("BC").getCertificate(builder.build(signer))
+        val ks = java.security.KeyStore.getInstance("PKCS12").apply { load(null, null) }
+        ks.setKeyEntry(request.alias, pair.private, request.password, arrayOf<X509Certificate>(cert))
+        val out = ByteArrayOutputStream(); ks.store(out, request.password)
+        return repository.save(request.alias, request.name, out.toByteArray())
+    }
+
+    fun sign(input: File, output: File, p12: ByteArray, alias: String, password: CharArray, options: SignOptions) {
+        require(options.v1 || options.v2 || options.v3 || options.v4) { "至少选择一种签名方案" }
+        val ks = java.security.KeyStore.getInstance("PKCS12").apply { load(p12.inputStream(), password) }
+        val key = ks.getKey(alias, password) as? java.security.PrivateKey ?: error("找不到密钥：$alias")
+        val certs = ks.getCertificateChain(alias)?.map { it as X509Certificate } ?: error("找不到证书链")
+        val signer = ApkSigner.Builder(listOf(ApkSigner.SignerConfig.Builder(alias, key, certs).build()))
+            .setInputApk(input).setOutputApk(output).setV1SigningEnabled(options.v1).setV2SigningEnabled(options.v2 || options.v4).setV3SigningEnabled(options.v3).setV4SigningEnabled(options.v4).build()
+        signer.sign()
+    }
+}
