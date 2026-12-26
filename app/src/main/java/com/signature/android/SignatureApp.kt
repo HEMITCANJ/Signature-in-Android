@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.Canvas
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Key
@@ -53,11 +54,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.documentfile.provider.DocumentFile
@@ -78,6 +86,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
     var tab by remember { mutableIntStateOf(0) }
     var showCreate by remember { mutableStateOf(false) }; var showImport by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var tasks by remember { mutableStateOf(emptyList<SigningTask>()) }
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -102,7 +111,12 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
                 Spacer(Modifier.height(16.dp))
                 when (tab) {
                     0 -> KeyList(keys, prefs.cardOpacity, { showImport = true })
-                    1 -> SignPanel(context, keys, prefs, preferenceRepo) { message = it }
+                    1 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SignPanel(context, keys, prefs, preferenceRepo, { message = it }) { changedTask ->
+                            scope.launch { tasks = if (tasks.any { it.id == changedTask.id }) tasks.map { if (it.id == changedTask.id) changedTask else it } else tasks + changedTask }
+                        }
+                        TaskList(tasks, prefs.cardOpacity)
+                    }
                     else -> SettingsPanel(context, prefs, preferenceRepo, onPrefsChanged, { backgroundPicker.launch(arrayOf("image/*")) })
                 }
             }
@@ -121,6 +135,59 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
     }
     if (showImport) ImportKeyDialog(context, keyRepo, { showImport = false }, { keys = keyRepo.list(); showImport = false; message = "密钥已导入" })
     message?.let { AlertDialog(onDismissRequest = { message = null }, title = { Text("提示") }, text = { Text(it) }, confirmButton = { Button({ message = null }) { Text("知道了") } }) }
+}
+
+@Composable private fun TaskList(tasks: List<SigningTask>, opacity: Float) {
+    if (tasks.isEmpty()) return
+    Text("任务列表", style = MaterialTheme.typography.titleMedium)
+    tasks.takeLast(8).reversed().forEach { task ->
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = opacity))) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) { Row(verticalAlignment = Alignment.CenterVertically) { if (task.state == TaskState.RUNNING) PolygonLoadingIndicator(); Text(task.title, Modifier.padding(start = 8.dp)) }; Text("${(task.progress * 100).toInt()}%") }
+                Text(task.error ?: task.stage, style = MaterialTheme.typography.bodySmall, color = if (task.state == TaskState.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                MorphingProgressBar(task.progress, task.state == TaskState.RUNNING)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PolygonLoadingIndicator() {
+    val transition = rememberInfiniteTransition(label = "polygon-loader")
+    val rotation by transition.animateFloat(0f, 360f, infiniteRepeatable(tween(1200)), label = "polygon-rotation")
+    Canvas(Modifier.padding(2.dp).height(20.dp).fillMaxWidth(.08f)) {
+        val radius = size.minDimension / 2f
+        val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+        val path = Path()
+        repeat(6) { index ->
+            val angle = Math.toRadians((rotation + index * 60f - 90f).toDouble())
+            val point = androidx.compose.ui.geometry.Offset(center.x + radius * kotlin.math.cos(angle).toFloat(), center.y + radius * kotlin.math.sin(angle).toFloat())
+            if (index == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
+        }
+        path.close()
+        drawPath(path, MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
+private fun MorphingProgressBar(progress: Float, running: Boolean) {
+    val transition = rememberInfiniteTransition(label = "curve-line-progress")
+    val curveAmount by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "curve-amount"
+    )
+    Canvas(Modifier.fillMaxWidth().height(12.dp)) {
+        val y = size.height / 2f
+        val end = size.width * progress.coerceIn(0f, 1f)
+        val amplitude = if (running) size.height * .9f * curveAmount else 0f
+        val path = Path().apply {
+            moveTo(0f, y)
+            cubicTo(end * .28f, y - amplitude, end * .72f, y + amplitude, end, y)
+        }
+        drawPath(path, MaterialTheme.colorScheme.primary, style = androidx.compose.ui.graphics.drawscope.Stroke(size.height * .55f, cap = StrokeCap.Round))
+    }
 }
 
 @Composable
@@ -154,22 +221,35 @@ private fun CreateKeyDialog(onCancel: () -> Unit, onCreate: (KeyRequest) -> Unit
 
 @Composable
 private fun ImportKeyDialog(context: Context, repository: KeyStoreRepository, onCancel: () -> Unit, onImported: () -> Unit) {
-    var file by remember { mutableStateOf<Uri?>(null) }; var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var error by remember { mutableStateOf<String?>(null) }
+    var file by remember { mutableStateOf<Uri?>(null) }; var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var format by remember { mutableStateOf("PKCS12") }; var formatOpen by remember { mutableStateOf(false) }; var error by remember { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file = it }
     AlertDialog(onDismissRequest = onCancel, title = { Text("导入 PKCS#12 密钥") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton({ picker.launch(arrayOf("application/x-pkcs12", "application/octet-stream", "application/x-pkcs12-certificates")) }) { Text(file?.let { displayName(context, it) } ?: "选择 .p12 / .pfx 文件") }
+        ExposedDropdownMenuBox(formatOpen, { formatOpen = it }) {
+            OutlinedTextField(format, {}, readOnly = true, label = { Text("密钥库类型") }, modifier = Modifier.menuAnchor().fillMaxWidth())
+            DropdownMenu(formatOpen, { formatOpen = false }) { listOf("PKCS12" to "P12 / PFX", "JKS" to "Java KeyStore").forEach { (value, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { format = value; formatOpen = false }) } }
+        }
+        OutlinedButton({ picker.launch(arrayOf("application/x-pkcs12", "application/vnd.sun.j2me.app-descriptor", "application/octet-stream")) }) { Text(file?.let { displayName(context, it) } ?: "选择密钥文件") }
         OutlinedTextField(alias, { alias = it }, label = { Text("别名") }, singleLine = true)
         OutlinedTextField(name, { name = it }, label = { Text("显示名称") }, singleLine = true)
         OutlinedTextField(password, { password = it }, label = { Text("密钥库密码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     } }, confirmButton = { Button(enabled = file != null && alias.isNotBlank() && name.isNotBlank(), onClick = {
-        try { val bytes = context.contentResolver.openInputStream(file!!)?.use { it.readBytes() } ?: error("无法读取密钥文件"); KeyStore.getInstance("PKCS12").apply { load(bytes.inputStream(), password.toCharArray()) }; repository.import(alias.trim(), name.trim(), bytes); onImported() } catch (e: Exception) { error = e.message ?: "导入失败" }
+        try {
+            val bytes = context.contentResolver.openInputStream(file!!)?.use { it.readBytes() } ?: error("无法读取密钥文件")
+            val source = KeyStore.getInstance(format).apply { load(bytes.inputStream(), password.toCharArray()) }
+            val sourceAlias = alias.trim().ifBlank { java.util.Collections.list(source.aliases()).firstOrNull() ?: error("密钥库中没有条目") }
+            val privateKey = source.getKey(sourceAlias, password.toCharArray()) as? java.security.PrivateKey ?: error("选中的条目不是私钥")
+            val chain = source.getCertificateChain(sourceAlias) ?: error("找不到证书链")
+            val converted = KeyStore.getInstance("PKCS12").apply { load(null, null); setKeyEntry(sourceAlias, privateKey, password.toCharArray(), chain) }
+            val out = java.io.ByteArrayOutputStream(); converted.store(out, password.toCharArray())
+            repository.import(sourceAlias, name.trim(), out.toByteArray()); onImported()
+        } catch (e: Exception) { error = e.message ?: "导入失败" }
     }) { Text("导入") } }, dismissButton = { OutlinedButton(onCancel) { Text("取消") } })
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPreferences, preferences: PreferencesRepository, report: (String) -> Unit) {
+private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPreferences, preferences: PreferencesRepository, report: (String) -> Unit, updateTask: (SigningTask) -> Unit) {
     val scope = rememberCoroutineScope()
     var apk by remember { mutableStateOf<Uri?>(null) }; var selected by remember(keys) { mutableStateOf(keys.firstOrNull()) }; var password by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }; var v1 by remember { mutableStateOf(true) }; var v2 by remember { mutableStateOf(true) }; var v3 by remember { mutableStateOf(true) }; var v4 by remember { mutableStateOf(false) }
@@ -192,8 +272,12 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
     Spacer(Modifier.height(12.dp))
     Button(enabled = apk != null && selected != null, modifier = Modifier.fillMaxWidth(), onClick = {
         val source = apk ?: return@Button; val key = selected ?: return@Button
+        val taskId = java.util.UUID.randomUUID().toString()
+        val taskTitle = "签名：${displayName(context, source)}"
+        updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.02f, "准备中"))
         scope.launch {
             try {
+                updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.12f, "读取 APK"))
                 val destination = when (prefs.storage) {
                     StorageMode.INTERNAL -> null
                     StorageMode.EXTERNAL, StorageMode.DOWNLOAD_APKS -> preferences.read().downloadTree?.let(Uri::parse)
@@ -204,6 +288,7 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
                     context.contentResolver.openInputStream(source)?.use { from -> input.outputStream().use { to -> from.copyTo(to) } } ?: error("无法读取 APK")
                     val output = File.createTempFile("signed-", ".apk", context.cacheDir)
                     try {
+                        updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.42f, "生成签名"))
                         SigningEngine.sign(input, output, KeyStoreRepository(context).read(key), key.alias, password.toCharArray(), SignOptions(v1, v2, v3, v4))
                         val baseName = "signed-${displayName(context, source)}"
                         val outputTree = if (prefs.storage == StorageMode.INTERNAL) null else if (prefs.storage == StorageMode.DOWNLOAD_APKS) {
@@ -211,6 +296,7 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
                         } else {
                             DocumentFile.fromTreeUri(context, destination!!) ?: error("无法打开授权目录")
                         }
+                        updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.82f, "写入输出文件"))
                         val apkUri = if (prefs.storage == StorageMode.INTERNAL) {
                             val target = File(context.filesDir, baseName); output.copyTo(target, overwrite = true); Uri.fromFile(target)
                         } else {
@@ -223,8 +309,9 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
                         apkUri.toString()
                     } finally { input.delete(); File(output.path + ".idsig").delete(); output.delete() }
                 }
-                report("签名完成：$savedPath" + if (v4) "（如已生成，配套 .idsig 已一并保存）" else "")
-            } catch (e: Exception) { report("签名失败：${e.message}") }
+                updateTask(SigningTask(taskId, taskTitle, TaskState.SUCCESS, 1f, "完成"))
+                report("签名完成：$savedPath" + if (v4) "（配套 .idsig 已保存）" else "")
+            } catch (e: Exception) { updateTask(SigningTask(taskId, taskTitle, TaskState.FAILED, 1f, "失败", e.message)); report("签名失败：${e.message}") }
         }
     }) { Text("签名并保存") }
     Text(when (prefs.storage) { StorageMode.INTERNAL -> "保存到应用内部文件目录（其他应用不可直接浏览）"; StorageMode.EXTERNAL -> "保存到设置中授权的外部文件夹"; StorageMode.DOWNLOAD_APKS -> "保存到 Download/apks" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
