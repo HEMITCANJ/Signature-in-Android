@@ -100,6 +100,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -223,7 +224,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
             val progress = java.util.concurrent.atomic.AtomicReference(.08f to "准备密钥参数")
             try {
                 val created = supervisorScope {
-                    val creation = kotlinx.coroutines.async(Dispatchers.IO) { SigningEngine.createKey(request, keyRepo, progress) }
+                    val creation = async(Dispatchers.IO) { SigningEngine.createKey(request, keyRepo, progress) }
                     while (!creation.isCompleted) {
                         val (value, stage) = progress.get()
                         tasksFlow.update { updateTaskState(it, SigningTask(taskId, taskTitle, TaskState.RUNNING, value, stage)) }
@@ -245,7 +246,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
             } finally { request.password.fill('\u0000') }
         }
     }
-    if (showImport) ImportKeyDialog(context, keyRepo, scope, { showImport = false }, { keys = keyRepo.list(); message = "密钥已导入" }) { changedTask ->
+    if (showImport) ImportKeyDialog(context, keyRepo, scope, { showImport = false }, { keys = keyRepo.list(); showImport = false; message = "密钥已导入" }) { changedTask ->
         tasksFlow.update { updateTaskState(it, changedTask) }
     }
     message?.let { AlertDialog(onDismissRequest = { message = null }, title = { Text("提示") }, text = { Text(it) }, confirmButton = { Button({ message = null }) { Text("知道了") } }) }
@@ -418,7 +419,7 @@ private fun CreateKeyDialog(onCancel: () -> Unit, onCreate: (KeyRequest) -> Unit
 private fun ImportKeyDialog(context: Context, repository: KeyStoreRepository, operationScope: CoroutineScope, onCancel: () -> Unit, onImported: () -> Unit, updateTask: (SigningTask) -> Unit) {
     var file by remember { mutableStateOf<Uri?>(null) }; var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var format by remember { mutableStateOf("PKCS12") }; var formatOpen by remember { mutableStateOf(false) }; var importing by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file = it }
-    AlertDialog(onDismissRequest = onCancel, title = { Text("导入 PKCS#12 / JKS 密钥") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    AlertDialog(onDismissRequest = { if (!importing) onCancel() }, title = { Text("导入 PKCS#12 / JKS 密钥") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ExposedDropdownMenuBox(formatOpen, { formatOpen = it }) {
             OutlinedTextField(format, {}, readOnly = true, label = { Text("密钥库类型") }, modifier = Modifier.menuAnchor().fillMaxWidth())
             DropdownMenu(formatOpen, { formatOpen = false }) { listOf("PKCS12" to "P12 / PFX", "JKS" to "Java KeyStore").forEach { (value, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { format = value; formatOpen = false }) } }
@@ -435,7 +436,6 @@ private fun ImportKeyDialog(context: Context, repository: KeyStoreRepository, op
         val displayName = name.trim()
         val passwordChars = password.toCharArray()
         password = ""
-        onCancel()
         val taskId = java.util.UUID.randomUUID().toString()
         val taskTitle = "导入密钥：$displayName"
         updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, .08f, "读取密钥文件"))
