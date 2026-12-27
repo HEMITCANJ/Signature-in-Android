@@ -178,7 +178,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
         }
         Scaffold(
             containerColor = Color.Transparent,
-            topBar = { TopAppBar(title = { Text("signature in Android") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent), actions = { IconButton({ message = "signature in Android 0.0.1ab · GPL-3.0\n本软件按原样提供，不附带任何明示或默示担保。" }) { Icon(Icons.Default.Shield, "关于") } }) },
+            topBar = { TopAppBar(title = { Text("signature in Android") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent), actions = { IconButton({ message = "signature in Android 0.0.2b · GPL-3.0\n本软件按原样提供，不附带任何明示或默示担保。" }) { Icon(Icons.Default.Shield, "关于") } }) },
             bottomBar = { CapsuleNavigation(tab) { tab = it } },
             floatingActionButton = { if (tab == 0) FloatingActionButton({ showCreate = true }) { Icon(Icons.Default.Add, "创建密钥") } }
         ) { padding ->
