@@ -29,6 +29,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
@@ -61,7 +63,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.*
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -177,7 +178,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
         Scaffold(
             containerColor = Color.Transparent,
             topBar = { TopAppBar(title = { Text("signature in Android") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent), actions = { IconButton({ message = "signature in Android 0.0.2b · GPL-3.0\n本软件按原样提供，不附带任何明示或默示担保。" }) { Icon(Icons.Default.Lock, "关于") } }) },
-            bottomBar = { CapsuleNavigation(tab) { tab = it } },
+            bottomBar = { DockNavigation(tab) { tab = it } },
             floatingActionButton = { if (tab == 0) FloatingActionButton({ showCreate = true }) { Icon(Icons.Default.Add, "创建密钥") } }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
@@ -189,8 +190,8 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
                     targetState = tab,
                     transitionSpec = {
                         val direction = if (targetState >= initialState) 1 else -1
-                        (fadeIn(tween(260)) + slideInHorizontally(tween(320)) { direction * it / 5 }) togetherWith
-                            (fadeOut(tween(180)) + slideOutHorizontally(tween(240)) { -direction * it / 7 })
+                        (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { direction * it / 10 }) togetherWith
+                            (fadeOut(tween(120)) + slideOutHorizontally(tween(160)) { -direction * it / 12 })
                     },
                     label = "page-transition",
                     modifier = Modifier.weight(1f).fillMaxWidth()
@@ -299,30 +300,29 @@ private fun TaskSummary(tasks: List<SigningTask>, onClick: () -> Unit) {
 }
 
 @Composable
-private fun CapsuleNavigation(selected: Int, onSelected: (Int) -> Unit) {
+private fun DockNavigation(selected: Int, onSelected: (Int) -> Unit) {
     val items = listOf("密钥" to Icons.Default.Lock, "签名" to Icons.Default.Lock, "设置" to Icons.Default.Settings, "任务" to Icons.Default.Lock)
+    var dragX by remember { mutableFloatStateOf(0f) }
     Surface(color = Color.Transparent) {
-        BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(32.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(5.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 28.dp, vertical = 5.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(4.dp).pointerInput(items.size, selected) {
+            detectDragGestures(onDrag = { change, amount -> change.consume(); dragX += amount.x }, onDragEnd = {
+                val next = when { dragX > 42f -> (selected - 1).coerceAtLeast(0); dragX < -42f -> (selected + 1).coerceAtMost(items.lastIndex); else -> selected }
+                dragX = 0f; if (next != selected) onSelected(next)
+            }, onDragCancel = { dragX = 0f })
+        }) {
             val itemWidth = maxWidth / items.size
-            val indicatorOffset by androidx.compose.animation.core.animateDpAsState(
-                targetValue = itemWidth * selected,
-                animationSpec = spring(dampingRatio = .82f, stiffness = 520f),
-                label = "capsule-indicator"
-            )
+            val indicatorOffset = itemWidth * selected
             Surface(
-                Modifier.offset(x = indicatorOffset).width(itemWidth).height(58.dp).padding(2.dp),
-                shape = RoundedCornerShape(26.dp),
+                Modifier.offset(x = indicatorOffset).width(itemWidth).height(46.dp).padding(1.dp),
+                shape = RoundedCornerShape(23.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer
             ) {}
-            Row(Modifier.fillMaxWidth().height(58.dp).selectableGroup(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Row(Modifier.fillMaxWidth().height(46.dp).selectableGroup(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 items.forEachIndexed { index, item ->
                     val active = selected == index
-                    val foreground by animateColorAsState(
-                        targetValue = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        animationSpec = tween(180), label = "nav-content-color-$index"
-                    )
+                    val foreground = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                     Column(
-                        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(26.dp)).selectable(active, role = Role.Tab) { onSelected(index) }.padding(vertical = 7.dp),
+                        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(23.dp)).selectable(active, role = Role.Tab) { onSelected(index) }.padding(vertical = 3.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
