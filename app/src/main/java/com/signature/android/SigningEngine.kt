@@ -15,12 +15,14 @@ import java.security.KeyPairGenerator
 import java.security.cert.X509Certificate
 import java.util.Date
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 data class KeyRequest(val alias: String, val name: String, val organization: String, val country: String, val password: CharArray, val days: Int)
 data class SignOptions(val v1: Boolean, val v2: Boolean, val v3: Boolean, val v4: Boolean)
 
 object SigningEngine {
-    fun createKey(request: KeyRequest, repository: KeyStoreRepository): SavedKey {
+    fun createKey(request: KeyRequest, repository: KeyStoreRepository, progress: AtomicReference<Pair<Float, String>>? = null): SavedKey {
+        progress?.set(.08f to "校验密钥参数")
         require(request.alias.matches(Regex("[A-Za-z0-9._-]{1,40}"))) { "别名只能包含字母、数字、点、下划线和短横线" }
         require(request.name.isNotBlank() && request.name.length <= 200 && request.name.none { it.isISOControl() }) { "证书名称无效" }
         require(request.organization.isNotBlank() && request.organization.length <= 200 && request.organization.none { it.isISOControl() }) { "组织名无效" }
@@ -29,8 +31,10 @@ object SigningEngine {
         // Use the bundled provider instance directly. Android's built-in "BC" provider
         // can shadow the dependency when resolved by name and may lack SHA256withRSA.
         val provider = BouncyCastleProvider()
+        progress?.set(.2f to "生成 RSA 2048 密钥")
         val pair = KeyPairGenerator.getInstance("RSA", provider).apply { initialize(2048) }.generateKeyPair()
         val now = Date(); val end = Date(now.time + TimeUnit.DAYS.toMillis(request.days.toLong().coerceIn(1, 36500)))
+        progress?.set(.65f to "生成 X.509 证书")
         val subject = X500NameBuilder(BCStyle.INSTANCE)
             .addRDN(BCStyle.CN, request.name)
             .addRDN(BCStyle.O, request.organization)
@@ -42,6 +46,7 @@ object SigningEngine {
         val ks = java.security.KeyStore.getInstance("PKCS12").apply { load(null, null) }
         ks.setKeyEntry(request.alias, pair.private, request.password, arrayOf<X509Certificate>(cert))
         val out = ByteArrayOutputStream(); ks.store(out, request.password)
+        progress?.set(.9f to "加密保存密钥库")
         return repository.save(request.alias, request.name, out.toByteArray())
     }
 
