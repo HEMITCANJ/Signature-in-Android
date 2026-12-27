@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -118,6 +119,9 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
     var tab by remember { mutableIntStateOf(0) }
     var showCreate by remember { mutableStateOf(false) }; var showImport by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<SavedKey?>(null) }; var deleteSecondConfirm by remember { mutableStateOf(false) }; var deleteConfirmTarget by remember { mutableStateOf<SavedKey?>(null) }
+    var taskDialog by remember { mutableStateOf<SigningTask?>(null) }
+    val taskRuntime = remember { TaskRuntime() }
     val tasksFlow = remember { MutableStateFlow(emptyList<SigningTask>()) }
     val tasks by tasksFlow.collectAsState()
     var pendingExport by remember { mutableStateOf<SavedKey?>(null) }
@@ -196,18 +200,18 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         Spacer(Modifier.height(12.dp))
                         when (page) {
-                            0 -> KeyList(keys, prefs.cardOpacity, { showImport = true }) { item ->
+                            0 -> KeyList(keys, prefs.cardOpacity, { showImport = true }, { deleteTarget = it }) { item ->
                                 pendingExport = item
                                 val taskId = java.util.UUID.randomUUID().toString()
                                 pendingExportTaskId = taskId
                                 tasksFlow.update { updateTaskState(it, SigningTask(taskId, "导出密钥：${item.alias}", TaskState.RUNNING, .05f, "等待选择保存位置")) }
                                 exportPicker.launch("${importedAlias(item.alias)}.p12")
                             }
-                            1 -> SignPanel(context, keys, prefs, preferenceRepo, scope, tasks.any { it.state == TaskState.RUNNING && it.title.startsWith("签名：") }, { message = it }) { changedTask ->
+                            1 -> SignPanel(context, keys, prefs, preferenceRepo, scope, taskRuntime, tasks.any { it.state == TaskState.RUNNING && it.title.startsWith("签名：") }, { message = it }) { changedTask ->
                                 tasksFlow.update { updateTaskState(it, changedTask) }
                             }
                             2 -> SettingsPanel(context, prefs, preferenceRepo, onPrefsChanged, { backgroundPicker.launch(arrayOf("image/*")) })
-                            else -> TaskList(tasks, prefs.cardOpacity)
+                            else -> TaskList(tasks, prefs.cardOpacity) { taskDialog = it }
                         }
                         Spacer(Modifier.height(24.dp))
                     }
@@ -220,7 +224,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
         val taskId = java.util.UUID.randomUUID().toString()
         val taskTitle = "创建密钥：${request.alias}"
         tasksFlow.update { updateTaskState(it, SigningTask(taskId, taskTitle, TaskState.RUNNING, .08f, "准备密钥参数")) }
-        scope.launch {
+        val createJob = scope.launch {
             val progress = java.util.concurrent.atomic.AtomicReference(.08f to "准备密钥参数")
             try {
                 val created = supervisorScope {
@@ -245,14 +249,18 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
                 tasksFlow.update { updateTaskState(it, SigningTask(taskId, taskTitle, TaskState.FAILED, .35f, "失败", e.message)) }
             } finally { request.password.fill('\u0000') }
         }
+        taskRuntime.register(taskId, createJob)
     }
-    if (showImport) ImportKeyDialog(context, keyRepo, scope, { showImport = false }, { keys = keyRepo.list(); showImport = false; message = "密钥已导入" }) { changedTask ->
+    if (showImport) ImportKeyDialog(context, keyRepo, scope, taskRuntime, { showImport = false }, { keys = keyRepo.list(); showImport = false; message = "密钥已导入" }) { changedTask ->
         tasksFlow.update { updateTaskState(it, changedTask) }
     }
     message?.let { AlertDialog(onDismissRequest = { message = null }, title = { Text("提示") }, text = { Text(it) }, confirmButton = { Button({ message = null }) { Text("知道了") } }) }
+    deleteTarget?.let { item -> AlertDialog(onDismissRequest = { deleteTarget = null }, title = { Text("删除密钥？") }, text = { Text("将删除 ${item.displayName} 的本地密钥文件。此操作不可恢复。") }, dismissButton = { OutlinedButton({ deleteTarget = null }) { Text("取消") } }, confirmButton = { Button({ deleteConfirmTarget = item; deleteTarget = null; deleteSecondConfirm = true }) { Text("继续") } }) }
+    if (deleteSecondConfirm) AlertDialog(onDismissRequest = { deleteSecondConfirm = false; deleteConfirmTarget = null }, title = { Text("再次确认删除") }, text = { Text("确定永久删除该密钥吗？") }, dismissButton = { OutlinedButton({ deleteSecondConfirm = false; deleteConfirmTarget = null }) { Text("取消") } }, confirmButton = { Button({ deleteSecondConfirm = false; deleteConfirmTarget?.let { keyRepo.delete(it); keys = keyRepo.list(); message = "密钥已删除" }; deleteConfirmTarget = null }) { Text("永久删除") } })
+    taskDialog?.let { task -> AlertDialog(onDismissRequest = { taskDialog = null }, title = { Text(task.title) }, text = { Text(task.error ?: task.stage) }, dismissButton = { OutlinedButton({ taskDialog = null }) { Text("关闭") } }, confirmButton = { if (task.state == TaskState.RUNNING) Button({ taskRuntime.cancel(task.id); tasksFlow.update { updateTaskState(it, task.copy(state = TaskState.CANCELED, stage = "已取消")) }; taskDialog = null }) { Text("取消任务") } else Button({ tasksFlow.update { list -> list.filterNot { it.id == task.id } }; taskDialog = null }) { Text("从列表移除") } }) }
 }
 
-@Composable private fun TaskList(tasks: List<SigningTask>, opacity: Float) {
+@Composable private fun TaskList(tasks: List<SigningTask>, opacity: Float, onTaskClick: (SigningTask) -> Unit) {
     Text("多任务", style = MaterialTheme.typography.headlineSmall)
     Text(if (tasks.isEmpty()) "暂无任务" else "创建密钥、导入密钥和 APK 签名都会显示在这里。", color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(12.dp))
@@ -260,7 +268,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
     val visible = tasks.filter { it.state == TaskState.RUNNING }.asReversed() +
         tasks.filter { it.state != TaskState.RUNNING }.takeLast(30).asReversed()
     visible.forEach { task -> key(task.id) {
-        Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = opacity))) {
+        Card(Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable { onTaskClick(task) }, shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = opacity))) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (task.state == TaskState.RUNNING) PhotoWidgetSpinner()
                 else Icon(Icons.Default.Shield, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.secondary)
@@ -381,7 +389,7 @@ private fun MorphingProgressBar(progress: Float, running: Boolean) {
 }
 
 @Composable
-private fun KeyList(keys: List<SavedKey>, opacity: Float, onImport: () -> Unit, onExport: (SavedKey) -> Unit) {
+private fun KeyList(keys: List<SavedKey>, opacity: Float, onImport: () -> Unit, onDelete: (SavedKey) -> Unit, onExport: (SavedKey) -> Unit) {
     Text("签名密钥", style = MaterialTheme.typography.headlineSmall)
     Text("PKCS#12 私钥保存在应用私有目录，并由 Android Keystore 加密。", color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(12.dp)); OutlinedButton(onImport) { Text("导入 PKCS#12 / JKS 密钥") }
@@ -393,7 +401,7 @@ private fun KeyList(keys: List<SavedKey>, opacity: Float, onImport: () -> Unit, 
                 Text(key.displayName, style = MaterialTheme.typography.titleMedium)
                 Text("别名：${key.alias}")
                 Text("PKCS#12", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = { onExport(key) }) { Text("导出 .p12") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(onClick = { onExport(key) }) { Text("导出 .p12") }; IconButton(onClick = { onDelete(key) }) { Icon(Icons.Default.Delete, "删除") } }
             }
         }
     }
@@ -401,7 +409,7 @@ private fun KeyList(keys: List<SavedKey>, opacity: Float, onImport: () -> Unit, 
 
 @Composable
 private fun CreateKeyDialog(onCancel: () -> Unit, onCreate: (KeyRequest) -> Unit) {
-    var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var organization by remember { mutableStateOf("") }; var country by remember { mutableStateOf("CN") }; var password by remember { mutableStateOf("") }; var confirm by remember { mutableStateOf("") }; var days by remember { mutableStateOf("3650") }
+    var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var organization by remember { mutableStateOf("") }; var country by remember { mutableStateOf("CN") }; var password by remember { mutableStateOf("") }; var confirm by remember { mutableStateOf("") }; var days by remember { mutableStateOf("3650") }; var algorithm by remember { mutableStateOf(KeyAlgorithm.RSA2048) }; var algorithmOpen by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = onCancel, title = { Text("创建签名密钥") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(alias, { alias = it }, label = { Text("别名") }, singleLine = true)
@@ -411,20 +419,24 @@ private fun CreateKeyDialog(onCancel: () -> Unit, onCreate: (KeyRequest) -> Unit
             OutlinedTextField(password, { password = it }, label = { Text("密钥密码（至少 6 位）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             OutlinedTextField(confirm, { confirm = it }, label = { Text("确认密钥密码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, isError = confirm.isNotEmpty() && confirm != password)
             OutlinedTextField(days, { days = it.filter(Char::isDigit) }, label = { Text("有效期（天）") }, singleLine = true)
-        } }, confirmButton = { Button(enabled = password == confirm && password.length >= 6, onClick = { onCreate(KeyRequest(alias.trim(), name.trim(), organization.trim(), country.trim(), password.toCharArray(), days.toIntOrNull() ?: 3650)) }) { Text("创建") } }, dismissButton = { OutlinedButton(onCancel) { Text("取消") } })
+            ExposedDropdownMenuBox(algorithmOpen, { algorithmOpen = it }) {
+                OutlinedTextField(algorithm.label, {}, readOnly = true, label = { Text("密钥类型") }, modifier = Modifier.menuAnchor().fillMaxWidth())
+                DropdownMenu(algorithmOpen, { algorithmOpen = false }) { KeyAlgorithm.entries.forEach { item -> DropdownMenuItem(text = { Text(item.label) }, onClick = { algorithm = item; algorithmOpen = false }) } }
+            }
+        } }, confirmButton = { Button(enabled = password == confirm && password.length >= 6, onClick = { onCreate(KeyRequest(alias.trim(), name.trim(), organization.trim(), country.trim(), password.toCharArray(), days.toIntOrNull() ?: 3650, algorithm)) }) { Text("创建") } }, dismissButton = { OutlinedButton(onCancel) { Text("取消") } })
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ImportKeyDialog(context: Context, repository: KeyStoreRepository, operationScope: CoroutineScope, onCancel: () -> Unit, onImported: () -> Unit, updateTask: (SigningTask) -> Unit) {
+private fun ImportKeyDialog(context: Context, repository: KeyStoreRepository, operationScope: CoroutineScope, runtime: TaskRuntime, onCancel: () -> Unit, onImported: () -> Unit, updateTask: (SigningTask) -> Unit) {
     var file by remember { mutableStateOf<Uri?>(null) }; var alias by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var format by remember { mutableStateOf("PKCS12") }; var formatOpen by remember { mutableStateOf(false) }; var importing by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file = it }
     AlertDialog(onDismissRequest = { if (!importing) onCancel() }, title = { Text("导入 PKCS#12 / JKS 密钥") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ExposedDropdownMenuBox(formatOpen, { formatOpen = it }) {
             OutlinedTextField(format, {}, readOnly = true, label = { Text("密钥库类型") }, modifier = Modifier.menuAnchor().fillMaxWidth())
-            DropdownMenu(formatOpen, { formatOpen = false }) { listOf("PKCS12" to "P12 / PFX", "JKS" to "Java KeyStore").forEach { (value, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { format = value; formatOpen = false }) } }
+            DropdownMenu(formatOpen, { formatOpen = false }) { listOf("PKCS12" to "P12 / PFX", "JKS" to "Java KeyStore", "JCEKS" to "JCE KeyStore").forEach { (value, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { format = value; formatOpen = false }) } }
         }
-        OutlinedButton({ picker.launch(arrayOf("application/x-pkcs12", "application/vnd.sun.j2me.app-descriptor", "application/octet-stream")) }) { Text(file?.let { displayName(context, it) } ?: "选择密钥文件") }
+        OutlinedButton({ picker.launch(arrayOf("application/x-pkcs12", "application/x-java-keystore", "application/octet-stream")) }) { Text(file?.let { displayName(context, it) } ?: "选择密钥文件") }
         OutlinedTextField(alias, { alias = it }, label = { Text("别名（可留空，使用密钥库第一个私钥）") }, singleLine = true)
         OutlinedTextField(name, { name = it }, label = { Text("显示名称") }, singleLine = true)
         OutlinedTextField(password, { password = it }, label = { Text("密钥库密码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
@@ -439,7 +451,7 @@ private fun ImportKeyDialog(context: Context, repository: KeyStoreRepository, op
         val taskId = java.util.UUID.randomUUID().toString()
         val taskTitle = "导入密钥：$displayName"
         updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, .08f, "读取密钥文件"))
-        operationScope.launch {
+        val importJob = operationScope.launch {
             var progress = .08f
             try {
                 withContext(Dispatchers.IO) {
@@ -499,12 +511,13 @@ private fun ImportKeyDialog(context: Context, repository: KeyStoreRepository, op
                 }
             } finally { passwordChars.fill('\u0000') }
         }
+        runtime.register(taskId, importJob)
     }) { if (importing) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("导入") } }, dismissButton = { OutlinedButton(enabled = !importing, onClick = onCancel) { Text("取消") } })
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPreferences, preferences: PreferencesRepository, operationScope: CoroutineScope, signing: Boolean, report: (String) -> Unit, updateTask: (SigningTask) -> Unit) {
+private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPreferences, preferences: PreferencesRepository, operationScope: CoroutineScope, runtime: TaskRuntime, signing: Boolean, report: (String) -> Unit, updateTask: (SigningTask) -> Unit) {
     var apk by remember { mutableStateOf<Uri?>(null) }; var selected by remember(keys) { mutableStateOf(keys.firstOrNull()) }; var password by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }; var v1 by remember { mutableStateOf(true) }; var v2 by remember { mutableStateOf(true) }; var v3 by remember { mutableStateOf(true) }; var v4 by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { apk = it }
@@ -531,7 +544,7 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
         val signingPassword = password.toCharArray()
         password = ""
         updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.02f, "准备中"))
-        operationScope.launch {
+        val signingJob = operationScope.launch {
             try {
                 withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                     updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.12f, "读取 APK"))
@@ -583,6 +596,7 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
                 report("签名失败：${e.message}")
             } finally { signingPassword.fill('\u0000') }
         }
+        runtime.register(taskId, signingJob)
     }) { if (signing) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("签名并保存") }
     Text(when (prefs.storage) { StorageMode.INTERNAL -> "保存到应用内部文件目录（其他应用不可直接浏览）"; StorageMode.EXTERNAL -> "保存到设置中授权的外部文件夹"; StorageMode.DOWNLOAD_APKS -> "保存到 Download/apks" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

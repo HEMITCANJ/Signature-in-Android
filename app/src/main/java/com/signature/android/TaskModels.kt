@@ -13,4 +13,5 @@ data class SigningTask(
     val progress: Float = 0f,
     val stage: String = "等待中",
     val error: String? = null,
+    val dismissible: Boolean = state != TaskState.RUNNING,
 )

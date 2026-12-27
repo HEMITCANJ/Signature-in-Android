@@ -66,6 +66,14 @@ class KeyStoreRepository(private val context: Context) {
         return crypt(file.readBytes(), false)
     }
 
+    fun delete(item: SavedKey) {
+        require(safeFileName.matches(item.fileName)) { "密钥文件名无效" }
+        val file = java.io.File(dir.canonicalFile, item.fileName).canonicalFile
+        require(file.parentFile == dir.canonicalFile) { "密钥文件路径无效" }
+        file.delete()
+        prefs.edit().putStringSet("items", prefs.getStringSet("items", emptySet()).orEmpty().filterNot { it.startsWith("${item.alias}|") }.toSet()).apply()
+    }
+
     fun import(alias: String, name: String, p12: ByteArray): SavedKey {
         require(alias.isNotBlank() && alias.length <= 120 && alias.none { it == '|' || it.isISOControl() }) { "导入别名不能为空、不能包含 | 或控制字符" }
         require(name.isNotBlank() && name.length <= 200 && name.none { it == '|' || it.isISOControl() }) { "证书名称无效" }
