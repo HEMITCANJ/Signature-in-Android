@@ -9,7 +9,7 @@ java {
 }
 
 android { namespace = "com.signature.android"; compileSdk = 35
-    defaultConfig { applicationId = "com.signature.android"; minSdk = 24; targetSdk = 34; versionCode = 2; versionName = "0.0.2b" }
+    defaultConfig { applicationId = "com.signature.android"; minSdk = 24; targetSdk = 34; versionCode = 3; versionName = "0.0.2b" }
     buildFeatures { compose = true }
     packaging {
         resources {

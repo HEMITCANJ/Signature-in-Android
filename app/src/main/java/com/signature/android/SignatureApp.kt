@@ -33,10 +33,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -178,7 +176,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
         }
         Scaffold(
             containerColor = Color.Transparent,
-            topBar = { TopAppBar(title = { Text("signature in Android") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent), actions = { IconButton({ message = "signature in Android 0.0.2b · GPL-3.0\n本软件按原样提供，不附带任何明示或默示担保。" }) { Icon(Icons.Default.Shield, "关于") } }) },
+            topBar = { TopAppBar(title = { Text("signature in Android") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent), actions = { IconButton({ message = "signature in Android 0.0.2b · GPL-3.0\n本软件按原样提供，不附带任何明示或默示担保。" }) { Icon(Icons.Default.Lock, "关于") } }) },
             bottomBar = { CapsuleNavigation(tab) { tab = it } },
             floatingActionButton = { if (tab == 0) FloatingActionButton({ showCreate = true }) { Icon(Icons.Default.Add, "创建密钥") } }
         ) { padding ->
@@ -271,7 +269,7 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
         Card(Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable { onTaskClick(task) }, shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = opacity))) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (task.state == TaskState.RUNNING) PhotoWidgetSpinner()
-                else Icon(Icons.Default.Shield, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.secondary)
+                else Icon(Icons.Default.Lock, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.secondary)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(task.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -302,7 +300,7 @@ private fun TaskSummary(tasks: List<SigningTask>, onClick: () -> Unit) {
 
 @Composable
 private fun CapsuleNavigation(selected: Int, onSelected: (Int) -> Unit) {
-    val items = listOf("密钥" to Icons.Default.Key, "签名" to Icons.Default.Lock, "设置" to Icons.Default.Settings, "任务" to Icons.Default.Shield)
+    val items = listOf("密钥" to Icons.Default.Lock, "签名" to Icons.Default.Lock, "设置" to Icons.Default.Settings, "任务" to Icons.Default.Lock)
     Surface(color = Color.Transparent) {
         BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(32.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(5.dp)) {
             val itemWidth = maxWidth / items.size

@@ -10,7 +10,7 @@
 - 选择 PKCS#12 密钥库并输入密码，为 `.apk` 签名。
 - 单独选择 APK Signature Scheme v1、v2、v3、v4 或组合方案；v4 输出配套 `.idsig`。
 - 签名在设备本地完成；不请求网络权限。
-- Android 7.0+（不设 maxSdk 上限，面向 Android 17 及后续版本）；targetSdk 34；versionCode 2，versionName 0.0.2b。
+- Android 7.0+（不设 maxSdk 上限，面向 Android 17 及后续版本）；targetSdk 34；versionCode 3，versionName 0.0.2b。
 
 ## 打开与构建
 
