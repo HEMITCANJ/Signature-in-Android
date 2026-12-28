@@ -90,6 +90,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -102,6 +104,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
@@ -122,7 +125,6 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
     var taskDialog by remember { mutableStateOf<SigningTask?>(null) }
     val taskRuntime = remember { TaskRuntime() }
     val tasksFlow = remember { MutableStateFlow(emptyList<SigningTask>()) }
-    val tasks by tasksFlow.collectAsState()
     var pendingExport by remember { mutableStateOf<SavedKey?>(null) }
     var pendingExportTaskId by remember { mutableStateOf<String?>(null) }
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-pkcs12")) { uri ->
@@ -133,7 +135,8 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
         if (item != null && taskId != null && uri == null) {
             tasksFlow.update { updateTaskState(it, SigningTask(taskId, "导出密钥：${item.alias}", TaskState.CANCELED, .05f, "已取消")) }
         }
-        if (uri != null && item != null && taskId != null) scope.launch {
+        if (uri != null && item != null && taskId != null) {
+            val exportJob = scope.launch {
             try {
                 withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                     tasksFlow.update { updateTaskState(it, SigningTask(taskId, "导出密钥：${item.alias}", TaskState.RUNNING, .55f, "解密并写入备份")) }
@@ -157,6 +160,8 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
                     message = "导出失败：${e.message ?: "无法保存密钥库"}"
                 }
             }
+            }
+            taskRuntime.register(taskId, exportJob)
         }
     }
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -173,19 +178,19 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
                     runCatching { loadBackground(context, Uri.parse(raw)) }.getOrNull()
                 }
             }
-            bitmap.value?.let { Image(it, null, Modifier.fillMaxSize().blur(prefs.backgroundBlur.dp), contentScale = ContentScale.Crop, alpha = .22f) }
+            bitmap.value?.let {
+                val imageModifier = if (prefs.backgroundBlur > 0f) Modifier.fillMaxSize().blur(prefs.backgroundBlur.dp) else Modifier.fillMaxSize()
+                Image(it, null, imageModifier, contentScale = ContentScale.Crop, alpha = .22f)
+            }
         }
         Scaffold(
             containerColor = Color.Transparent,
-            topBar = { TopAppBar(title = { Text("signature in Android") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent), actions = { IconButton({ message = "signature in Android 0.0.2b · GPL-3.0\n本软件按原样提供，不附带任何明示或默示担保。" }) { Icon(Icons.Default.Lock, "关于") } }) },
+            topBar = { TopAppBar(title = { Text("signature in Android") }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent), actions = { IconButton({ message = "signature in Android 0.0.2b2-dock · GPL-3.0\n本软件按原样提供，不附带任何明示或默示担保。" }) { Icon(Icons.Default.Lock, "关于") } }) },
             bottomBar = { DockNavigation(tab) { tab = it } },
             floatingActionButton = { if (tab == 0) FloatingActionButton({ showCreate = true }) { Icon(Icons.Default.Add, "创建密钥") } }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-                if (tab == 0 && tasks.any { it.state == TaskState.RUNNING }) {
-                    TaskSummary(tasks) { tab = 3 }
-                    Spacer(Modifier.height(8.dp))
-                }
+                if (tab == 0) TaskSummary(tasksFlow) { tab = 3 }
                 AnimatedContent(
                     targetState = tab,
                     transitionSpec = {
@@ -206,11 +211,11 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
                                 tasksFlow.update { updateTaskState(it, SigningTask(taskId, "导出密钥：${item.alias}", TaskState.RUNNING, .05f, "等待选择保存位置")) }
                                 exportPicker.launch("${importedAlias(item.alias)}.p12")
                             }
-                            1 -> SignPanel(context, keys, prefs, preferenceRepo, scope, taskRuntime, tasks.any { it.state == TaskState.RUNNING && it.title.startsWith("签名：") }, { message = it }) { changedTask ->
+                            1 -> SignPanel(context, keys, prefs, preferenceRepo, scope, taskRuntime) { changedTask ->
                                 tasksFlow.update { updateTaskState(it, changedTask) }
                             }
                             2 -> SettingsPanel(context, prefs, preferenceRepo, onPrefsChanged, { backgroundPicker.launch(arrayOf("image/*")) })
-                            else -> TaskList(tasks, prefs.cardOpacity) { taskDialog = it }
+                            else -> TaskList(tasksFlow, prefs.cardOpacity) { taskDialog = it }
                         }
                         Spacer(Modifier.height(24.dp))
                     }
@@ -230,7 +235,10 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
                     val creation = async(Dispatchers.IO) { SigningEngine.createKey(request, keyRepo, progress) }
                     while (!creation.isCompleted) {
                         val (value, stage) = progress.get()
-                        tasksFlow.update { updateTaskState(it, SigningTask(taskId, taskTitle, TaskState.RUNNING, value, stage)) }
+                        val previous = tasksFlow.value.firstOrNull { it.id == taskId }
+                        if (previous?.stage != stage || previous.progress < value - .06f) {
+                            tasksFlow.update { updateTaskState(it, SigningTask(taskId, taskTitle, TaskState.RUNNING, value, stage)) }
+                        }
                         delay(90)
                     }
                     creation.await()
@@ -284,8 +292,15 @@ fun SignatureApp(context: Context, prefs: UserPreferences, onPrefsChanged: () ->
     } }
 }
 
+@Composable private fun TaskList(tasksFlow: MutableStateFlow<List<SigningTask>>, opacity: Float, onTaskClick: (SigningTask) -> Unit) {
+    val tasks by tasksFlow.collectAsState()
+    TaskList(tasks, opacity, onTaskClick)
+}
+
 @Composable
-private fun TaskSummary(tasks: List<SigningTask>, onClick: () -> Unit) {
+private fun TaskSummary(tasksFlow: MutableStateFlow<List<SigningTask>>, onClick: () -> Unit) {
+    val tasks by tasksFlow.collectAsState()
+    if (tasks.none { it.state == TaskState.RUNNING }) return
     val running = tasks.count { it.state == TaskState.RUNNING }
     val progress = tasks.filter { it.state == TaskState.RUNNING }.map { it.progress }.average().toFloat()
     Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(onClick = onClick), color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .92f)) {
@@ -304,16 +319,34 @@ private fun DockNavigation(selected: Int, onSelected: (Int) -> Unit) {
     val items = listOf("密钥" to Icons.Default.Lock, "签名" to Icons.Default.Lock, "设置" to Icons.Default.Settings, "任务" to Icons.Default.Lock)
     var dragX by remember { mutableFloatStateOf(0f) }
     Surface(color = Color.Transparent) {
-        BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 28.dp, vertical = 5.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(4.dp).pointerInput(items.size, selected) {
-            detectDragGestures(onDrag = { change, amount -> change.consume(); dragX += amount.x }, onDragEnd = {
-                val next = when { dragX > 42f -> (selected - 1).coerceAtLeast(0); dragX < -42f -> (selected + 1).coerceAtMost(items.lastIndex); else -> selected }
-                dragX = 0f; if (next != selected) onSelected(next)
-            }, onDragCancel = { dragX = 0f })
+        BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 28.dp, vertical = 5.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(4.dp).pointerInput(items.size) {
+            var accumulated = 0f
+            detectDragGestures(onDrag = { change, amount ->
+                change.consume()
+                accumulated += amount.x
+                dragX = accumulated.coerceIn(-size.width.toFloat(), size.width.toFloat())
+            }, onDragEnd = {
+                val current = dragState.value
+                val target = (current + kotlin.math.round(accumulated / slotPx).toInt()).coerceIn(0, items.lastIndex)
+                accumulated = 0f
+                dragX = 0f
+                if (target != current) onSelectState.value(target)
+            }, onDragCancel = { accumulated = 0f; dragX = 0f })
         }) {
             val itemWidth = maxWidth / items.size
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val slotPx = with(density) { itemWidth.toPx() }.coerceAtLeast(1f)
+            val jelly by animateFloatAsState(if (dragX != 0f) 1.03f else 1f, spring(dampingRatio = .6f, stiffness = 450f), label = "dock-jelly")
+            val dragState = rememberUpdatedState(selected)
+            val onSelectState = rememberUpdatedState(onSelected)
+            Box(Modifier.fillMaxWidth().height(46.dp)) {
             val indicatorOffset = itemWidth * selected
             Surface(
-                Modifier.offset(x = indicatorOffset).width(itemWidth).height(46.dp).padding(1.dp),
+                Modifier.offset(x = indicatorOffset + with(density) { dragX.toDp() }).width(itemWidth).height(46.dp).graphicsLayer {
+                    val stretch = 1f + (kotlin.math.abs(dragX) / slotPx).coerceAtMost(1f) * .035f
+                    scaleX = jelly * stretch
+                    scaleY = jelly / stretch
+                }.padding(1.dp),
                 shape = RoundedCornerShape(23.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer
             ) {}
@@ -330,6 +363,7 @@ private fun DockNavigation(selected: Int, onSelected: (Int) -> Unit) {
                         Text(item.first, style = MaterialTheme.typography.labelSmall, color = foreground)
                     }
                 }
+            }
             }
         }
     }
@@ -515,9 +549,9 @@ private fun ImportKeyDialog(context: Context, repository: KeyStoreRepository, op
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPreferences, preferences: PreferencesRepository, operationScope: CoroutineScope, runtime: TaskRuntime, signing: Boolean, report: (String) -> Unit, updateTask: (SigningTask) -> Unit) {
+private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPreferences, preferences: PreferencesRepository, operationScope: CoroutineScope, runtime: TaskRuntime, updateTask: (SigningTask) -> Unit) {
     var apk by remember { mutableStateOf<Uri?>(null) }; var selected by remember(keys) { mutableStateOf(keys.firstOrNull()) }; var password by remember { mutableStateOf("") }
-    var expanded by remember { mutableStateOf(false) }; var v1 by remember { mutableStateOf(true) }; var v2 by remember { mutableStateOf(true) }; var v3 by remember { mutableStateOf(true) }; var v4 by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }; var signing by remember { mutableStateOf(false) }; var v1 by remember { mutableStateOf(true) }; var v2 by remember { mutableStateOf(true) }; var v3 by remember { mutableStateOf(true) }; var v4 by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { apk = it }
     Text("签名 APK", style = MaterialTheme.typography.headlineSmall)
     Text("使用本地证书签名；签名后应用身份会变为所选密钥。", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -541,6 +575,7 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
         val taskTitle = "签名：${displayName(context, source)}"
         val signingPassword = password.toCharArray()
         password = ""
+        signing = true
         updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.02f, "准备中"))
         val signingJob = operationScope.launch {
             try {
@@ -563,6 +598,7 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
                             updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.42f, "生成签名"))
                         }
                         SigningEngine.sign(input, signedOutput, KeyStoreRepository(context).read(key), key.alias, signingPassword, SignOptions(v1, v2, v3, v4))
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val baseName = signedOutputName(displayName(context, source))
                         val outputTree = if (prefs.storage == StorageMode.INTERNAL) null else if (prefs.storage == StorageMode.DOWNLOAD_APKS) {
                             resolveDownloadApks(context, destination!!)
@@ -572,30 +608,39 @@ private fun SignPanel(context: Context, keys: List<SavedKey>, prefs: UserPrefere
                         withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                             updateTask(SigningTask(taskId, taskTitle, TaskState.RUNNING, 0.82f, "写入输出文件"))
                         }
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val idsigFile = File(signedOutput.path + ".idsig")
+                        if (v4 && !idsigFile.exists()) error("v4 签名未生成 .idsig 文件")
                         val apkUri = if (prefs.storage == StorageMode.INTERNAL) {
-                            val target = File(context.filesDir, baseName); signedOutput.copyTo(target, overwrite = true); Uri.fromFile(target)
+                            val target = File(context.filesDir, baseName)
+                            val temporaryTarget = File(context.filesDir, ".$baseName.${java.util.UUID.randomUUID()}.tmp")
+                            try {
+                                signedOutput.inputStream().use { sourceInput -> temporaryTarget.outputStream().use { targetOutput -> sourceInput.copyTo(targetOutput) } }
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                if (!temporaryTarget.renameTo(target)) error("无法完成 APK 原子保存")
+                            } finally { temporaryTarget.delete() }
+                            Uri.fromFile(target)
                         } else {
                             writeDocument(context, outputTree!!, baseName, "application/vnd.android.package-archive", signedOutput.inputStream())
                         }
-                        val idsigFile = File(signedOutput.path + ".idsig")
-                        if (v4 && !idsigFile.exists()) error("v4 签名未生成 .idsig 文件")
                         if (v4 && outputTree != null) writeDocument(context, outputTree, "$baseName.idsig", "application/octet-stream", idsigFile.inputStream())
                         else if (v4 && idsigFile.exists() && prefs.storage == StorageMode.INTERNAL) idsigFile.copyTo(File(context.filesDir, "$baseName.idsig"), overwrite = true)
                         apkUri.toString()
                     } finally { input.delete(); output?.let { File(it.path + ".idsig").delete(); it.delete() } }
                 }
                 withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { updateTask(SigningTask(taskId, taskTitle, TaskState.SUCCESS, 1f, "完成")) }
-                report("签名完成：$savedPath" + if (v4) "（配套 .idsig 已保存）" else "")
+                updateTask(SigningTask(taskId, taskTitle, TaskState.SUCCESS, 1f, "完成：$savedPath" + if (v4) "（.idsig 已保存）" else ""))
             } catch (e: CancellationException) {
                 withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { updateTask(SigningTask(taskId, taskTitle, TaskState.CANCELED, .42f, "已取消")) }
                 throw e
             } catch (e: Exception) {
                 withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { updateTask(SigningTask(taskId, taskTitle, TaskState.FAILED, .82f, "失败", e.message)) }
-                report("签名失败：${e.message}")
-            } finally { signingPassword.fill('\u0000') }
+                updateTask(SigningTask(taskId, taskTitle, TaskState.FAILED, .82f, "签名失败", e.message))
+            } finally { signingPassword.fill('\u0000'); withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { signing = false } }
         }
         runtime.register(taskId, signingJob)
-    }) { if (signing) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("签名并保存") }
+        signing = false
+    }) { Text("签名并在后台运行") }
     Text(when (prefs.storage) { StorageMode.INTERNAL -> "保存到应用内部文件目录（其他应用不可直接浏览）"; StorageMode.EXTERNAL -> "保存到设置中授权的外部文件夹"; StorageMode.DOWNLOAD_APKS -> "保存到 Download/apks" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 

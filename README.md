@@ -10,7 +10,7 @@ An offline, lightweight Android APK signer with a Material 3 interface. PKCS#12 
 - Sign `.apk` files using a selected PKCS#12 keystore.
 - Select APK Signature Scheme v1, v2, v3, v4, or combinations. v4 creates a companion `.idsig` file.
 - All signing is local. No network permission is requested.
-- Android 7.0+ (no maxSdk cap; intended for Android 17 and later), targetSdk 34, versionCode 4, versionName `0.0.2b2-dock`.
+- Android 7.0+ (no maxSdk cap; intended for Android 17 and later), targetSdk 34, versionCode 5, versionName `0.0.2b2-dock`.
 
 Open this directory in Android Studio (Android SDK 35 and JDK 17 required). No Gradle Wrapper JAR is included; use Android Studio sync or configure a local Gradle installation. License: GPL-3.0; see [LICENSE](LICENSE).
 
