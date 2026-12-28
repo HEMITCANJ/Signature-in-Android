@@ -319,27 +319,25 @@ private fun DockNavigation(selected: Int, onSelected: (Int) -> Unit) {
     val items = listOf("密钥" to Icons.Default.Lock, "签名" to Icons.Default.Lock, "设置" to Icons.Default.Settings, "任务" to Icons.Default.Lock)
     var dragX by remember { mutableFloatStateOf(0f) }
     Surface(color = Color.Transparent) {
-        BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 28.dp, vertical = 5.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(4.dp).pointerInput(items.size) {
-            var accumulated = 0f
-            detectDragGestures(onDrag = { change, amount ->
-                change.consume()
-                accumulated += amount.x
-                dragX = accumulated.coerceIn(-size.width.toFloat(), size.width.toFloat())
-            }, onDragEnd = {
-                val current = dragState.value
-                val target = (current + kotlin.math.round(accumulated / slotPx).toInt()).coerceIn(0, items.lastIndex)
-                accumulated = 0f
-                dragX = 0f
-                if (target != current) onSelectState.value(target)
-            }, onDragCancel = { accumulated = 0f; dragX = 0f })
-        }) {
+        BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 28.dp, vertical = 5.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(4.dp)) {
             val itemWidth = maxWidth / items.size
             val density = androidx.compose.ui.platform.LocalDensity.current
             val slotPx = with(density) { itemWidth.toPx() }.coerceAtLeast(1f)
             val jelly by animateFloatAsState(if (dragX != 0f) 1.03f else 1f, spring(dampingRatio = .6f, stiffness = 450f), label = "dock-jelly")
             val dragState = rememberUpdatedState(selected)
             val onSelectState = rememberUpdatedState(onSelected)
-            Box(Modifier.fillMaxWidth().height(46.dp)) {
+            Box(Modifier.fillMaxWidth().height(46.dp).pointerInput(items.size) {
+                var accumulated = 0f
+                detectDragGestures(onDrag = { change, amount ->
+                    change.consume(); accumulated += amount.x
+                    dragX = accumulated.coerceIn(-size.width.toFloat(), size.width.toFloat())
+                }, onDragEnd = {
+                    val current = dragState.value
+                    val target = (current + kotlin.math.round(accumulated / slotPx).toInt()).coerceIn(0, items.lastIndex)
+                    accumulated = 0f; dragX = 0f
+                    if (target != current) onSelectState.value(target)
+                }, onDragCancel = { accumulated = 0f; dragX = 0f })
+            }) {
             val indicatorOffset = itemWidth * selected
             Surface(
                 Modifier.offset(x = indicatorOffset + with(density) { dragX.toDp() }).width(itemWidth).height(46.dp).graphicsLayer {
